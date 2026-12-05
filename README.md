@@ -4,11 +4,18 @@ Ask out loud about something physical, and within seconds an interactive 3D mode
 
 Built on 2026-12-05 at **JustBuildLah with Gemini 4**.
 
+[Try Dive inside on Cloud Run](https://dive-inside-1067203627165.asia-southeast1.run.app)
+
+## How a lesson works
+
+Gemini Live hears your question and narrates the lesson. Gemini Flash writes a sequence of drawing instructions for OpenClicky's stage. The browser coordinates each step with the audio and sends the name of a part you click back to the tutor. You can ask about that part or build a closer view.
+
 ## Run locally
 
 Requires Node.js 20+.
 
 ```bash
+npm ci
 GEMINI_API_KEY=your_key_here npm start
 ```
 
@@ -36,7 +43,13 @@ gcloud run deploy dive-inside \
   --set-secrets GEMINI_API_KEY=gemini-api-key:latest
 ```
 
-## Licence & third-party notices
+## Credits and licences
 
-- Application code: [MIT](LICENSE).
-- Vendored 3D drawing stage in `public/draw-stage/`: OpenClicky (MIT) with three.js r172 (MIT). See [public/draw-stage/LICENSE](public/draw-stage/LICENSE) and [public/draw-stage/NOTICE.md](public/draw-stage/NOTICE.md).
+The Dive inside contributors license the [application code under MIT](LICENSE). An earlier prototype informed the design. Its source is excluded from this repository. The [build plan](docs/PLAN.md) describes what carried over.
+
+- [OpenClicky's drawing stage](https://github.com/prasanthsasikumar/openclicky/tree/8ed06a54b1e78422554c6b0ebf52b3dfe98aa6ee/draw-stage) supplies the drawing language, animation and model geometry. Copyright © 2026 Prasanth Sasikumar and OpenClicky contributors. See the [MIT licence](public/draw-stage/LICENSE) and [file checksums](public/draw-stage/NOTICE.md).
+- [three.js r172](https://github.com/mrdoob/three.js/tree/r172) renders the 3D scenes. Copyright © 2010–2024 three.js authors. OpenClicky bundles it with the stage. See the [MIT licence](public/draw-stage/vendor/three/LICENSE) and [packaging note](public/draw-stage/vendor/three/README.txt).
+
+The server uses Google's [Gen AI JavaScript SDK](https://github.com/googleapis/js-genai) and [ws](https://github.com/websockets/ws). npm installs both dependencies.
+
+The [demo sources](docs/SOURCES.md) credit OpenStax, PubChem and the other references used to check the examples. They also explain where the models simplify the science.

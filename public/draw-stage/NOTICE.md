@@ -8,7 +8,7 @@ The files in this folder, except this notice, are unedited copies of OpenClicky'
 - **Copied on:** 2026-12-04
 - **Vendor licence:** three.js r172 (0.172.0), MIT, copyright © 2010–2024 three.js authors. See the [vendor licence](vendor/three/LICENSE) and [packaging note](vendor/three/README.txt).
 
-Don't edit these files. Changes for the prototype go in our own files: `../card.html`, `../card.css` and `../stage-host.js`. That keeps the copy easy to compare with upstream. `prototype/tests/server.test.mjs` checks every fingerprint below.
+The stage licence comes from [OpenClicky's repository root](https://github.com/prasanthsasikumar/openclicky/blob/8ed06a54b1e78422554c6b0ebf52b3dfe98aa6ee/LICENSE). Dive inside integrates the stage through [card.html](../card.html), [card.css](../card.css) and [stage-host.js](../stage-host.js). The checksums below cover the upstream files.
 
 | File | SHA-256 |
 |---|---|
@@ -28,6 +28,4 @@ Don't edit these files. Changes for the prototype go in our own files: `../card.
 
 ## Left out
 
-- `samples/`, `prompt/` and `tests/`. The prototype supplies its own prompts.
-
-`index.html` is kept for reference. The prototype loads the stage through `../card.html`.
+Dive inside omits the upstream samples, prompts and tests. It uses its [own lesson prompts](../../prompts/) and keeps the stage's `index.html` for reference.
