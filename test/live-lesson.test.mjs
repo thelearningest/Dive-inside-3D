@@ -87,6 +87,11 @@ async function page(t, permission) {
       window.emit('message', { source, origin: window.location.origin,
         data: { from: 'stage', message: { type: 'lineDue', k, text: 'Line ' + k } } });
     },
+    tap(part) {
+      window.emit('message', { source, origin: window.location.origin,
+        data: { from: 'stage', message: { type: 'figurePart', text: part } } });
+    },
+    taps() { return sent.filter(m => m.type === 'partClick').map(m => m.part); },
     audio() { ws.receive('audio', { data: 'AAA=' }); return sources.at(-1); },
     idle() { ws.receive('turnComplete', { isIdle: true }); },
     prompts() { return sent.filter(m => m.type === 'text').map(m => m.text); },
@@ -168,6 +173,53 @@ for (const late of [false, true]) {
     assert.deepEqual(p.ends(), [0, 1]);
   });
 }
+
+test('a tap mid-step never cuts the tutor off and is answered before the next step', async t => {
+  const p = await page(t);
+  p.lesson();
+  const narration = p.audio();
+  p.tap('aorta');
+  assert.notEqual(narration.stopped, true);
+  assert.deepEqual(p.taps(), []);
+  p.idle();
+  assert.deepEqual(p.taps(), []);
+  narration.onended();
+  assert.deepEqual(p.ends(), [0]);
+  assert.deepEqual(p.taps(), ['aorta']);
+  p.line(1);
+  assert.equal(p.prompts().length, 1);
+  const reply = p.audio();
+  p.idle();
+  reply.onended();
+  assert.equal(p.prompts().length, 2);
+  assert.match(p.prompts()[1], /^Step 2/);
+});
+
+test('a tap while the tutor is quiet is answered at once', async t => {
+  const p = await page(t);
+  p.lesson();
+  const narration = p.audio();
+  p.idle();
+  narration.onended();
+  p.tap('septum');
+  assert.deepEqual(p.taps(), ['septum']);
+});
+
+test('speaking drops a tap that was waiting for the step', async t => {
+  const p = await page(t);
+  p.lesson();
+  const narration = p.audio();
+  p.tap('aorta');
+  await p.press();
+  assert.equal(narration.stopped, true);
+  p.ws.receive('interrupted');
+  p.idle();
+  p.release();
+  const reply = p.audio();
+  p.idle();
+  reply.onended();
+  assert.deepEqual(p.taps(), []);
+});
 
 test('Pause lets buffered narration end and defers the next line until Play', async t => {
   const p = await page(t);

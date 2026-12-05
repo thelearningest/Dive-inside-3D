@@ -36,12 +36,36 @@
     setTimeout(flushReadyIfPossible, 25);
   }
 
+  // The stage treats any press that moves under 5 px as a click, however long it
+  // is held, so taking hold of a part to turn the model selected it and cut the
+  // tutor off. Time each press here (capture phase runs before the stage's own
+  // pointerup handler) and drop part clicks from presses held like a grab.
+  const CLICK_MAX_MS = 400;
+  let pressStartedAt = null;
+  let lastPressMs = null;
+  window.addEventListener('pointerdown', () => {
+    pressStartedAt = performance.now();
+    lastPressMs = null;
+  }, true);
+  window.addEventListener('pointerup', () => {
+    if (pressStartedAt !== null) lastPressMs = performance.now() - pressStartedAt;
+    pressStartedAt = null;
+  }, true);
+  window.addEventListener('pointercancel', () => {
+    pressStartedAt = null;
+    lastPressMs = null;
+  }, true);
+
   window.chrome = window.chrome || {};
   window.chrome.webview = {
     postMessage(message) {
       if (message && message.type === 'ready') {
         stageSentReady = true;
         flushReadyIfPossible();
+        return;
+      }
+      if (message && message.type === 'figurePart' && lastPressMs !== null && lastPressMs > CLICK_MAX_MS) {
+        lastPressMs = null;
         return;
       }
       postToParent({ from: 'stage', message });
