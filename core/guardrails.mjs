@@ -1,7 +1,7 @@
 // Dive inside — Server-side cost, concurrency, session-duration, and rate guardrails.
 //
 // Tracks approximate daily USD spend from Gemini usageMetadata, limits concurrent
-// Live sessions, enforces the 3-minute per-session cap, and rate-limits by IP.
+// Live sessions, sets their duration cap, and rate-limits by IP.
 // Never stores or logs learner words, prompts, or audio.
 
 const PER_MILLION = 1_000_000;
@@ -23,6 +23,7 @@ const RATES = {
 
 export const DEFAULT_DAILY_USD_CAP = 15;
 export const DEFAULT_LIVE_SESSION_MAX_MS = 180_000; // 3 minutes
+const LOCAL_LIVE_SESSION_MAX_MS = 900_000; // 15 minutes
 export const DEFAULT_MAX_CONCURRENT_LIVE = 6;
 export const DEFAULT_RATE_WINDOW_MS = 10 * 60_000; // 10 minutes
 export const DEFAULT_BUILD_LIMIT_PER_WINDOW = 40;
@@ -91,7 +92,7 @@ export function clientIpFromRequest(req) {
 
 export function createGuardrails({
   dailyUsdCap = numEnv('DAILY_USD_CAP', DEFAULT_DAILY_USD_CAP),
-  liveSessionMaxMs = numEnv('LIVE_SESSION_MAX_MS', DEFAULT_LIVE_SESSION_MAX_MS),
+  liveSessionMaxMs = numEnv('LIVE_SESSION_MAX_MS', null),
   maxConcurrentLive = numEnv('MAX_CONCURRENT_LIVE', DEFAULT_MAX_CONCURRENT_LIVE),
   rateWindowMs = DEFAULT_RATE_WINDOW_MS,
   buildLimitPerWindow = DEFAULT_BUILD_LIMIT_PER_WINDOW,
@@ -158,7 +159,7 @@ export function createGuardrails({
     return { ok: true };
   }
 
-  function acquireLive(ip) {
+  function acquireLive(ip, req) {
     const budget = checkDailyBudget();
     if (!budget.ok) return budget;
     if (activeLive >= maxConcurrentLive) {
@@ -177,9 +178,12 @@ export function createGuardrails({
     }
     activeLive++;
     let released = false;
+    const local = process.env.NODE_ENV !== 'production' && !process.env.K_SERVICE
+      && !req?.headers?.['x-forwarded-for'] && !req?.headers?.forwarded
+      && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req?.socket?.remoteAddress);
     return {
       ok: true,
-      maxSessionMs: liveSessionMaxMs,
+      maxSessionMs: liveSessionMaxMs ?? (local ? LOCAL_LIVE_SESSION_MAX_MS : DEFAULT_LIVE_SESSION_MAX_MS),
       release() {
         if (released) return;
         released = true;
@@ -210,7 +214,7 @@ export function createGuardrails({
       dailyUsdCap,
       activeLive,
       maxConcurrentLive,
-      liveSessionMaxMs,
+      liveSessionMaxMs: liveSessionMaxMs ?? DEFAULT_LIVE_SESSION_MAX_MS,
     };
   }
 

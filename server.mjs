@@ -408,7 +408,7 @@ export function createServer({
     }
 
     const ip = clientIpFromRequest(req);
-    const lease = guardrails.acquireLive(ip);
+    const lease = guardrails.acquireLive(ip, req);
     if (!lease.ok) {
       const statusText = lease.status === 429 ? 'Too Many Requests' : 'Service Unavailable';
       socket.write(`HTTP/1.1 ${lease.status} ${statusText}\r\nConnection: close\r\n\r\n`);

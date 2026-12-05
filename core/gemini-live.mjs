@@ -87,10 +87,13 @@ export async function connectLiveTutor({
   };
 
   const sessionTimer = setTimeout(() => {
+    const limit = maxSessionMs % 60_000 === 0
+      ? `${maxSessionMs / 60_000}-minute`
+      : `${maxSessionMs / 1000}-second`;
     emit({
       type: 'error',
       code: 'session_limit',
-      message: 'Voice session reached the 3-minute limit. Hold to talk to start a fresh session.',
+      message: `Voice session reached the ${limit} limit. Hold to talk to start a fresh session.`,
     });
     close();
   }, maxSessionMs);
