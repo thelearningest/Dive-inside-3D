@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<base href="/draw-stage/">
+<title>Dive inside — 3D Stage</title>
+<link rel="stylesheet" href="stage.css">
+<link rel="stylesheet" href="../card.css">
+</head>
+<body>
+<div id="paper" hidden></div>
+<div id="board">
+  <svg id="stage" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet"></svg>
+  <div id="figures"></div>
+  <svg id="labels3d" xmlns="http://www.w3.org/2000/svg"></svg>
+</div>
+<div id="caption" hidden></div>
+<div id="tools" hidden>
+  <button type="button" class="quiz-me" data-act="quiz" hidden>Quiz me</button>
+  <button type="button" data-save="picture">Picture</button>
+  <button type="button" data-save="video">Video</button>
+</div>
+<div id="grip" hidden></div>
+<div id="saving" hidden><span class="spinner"></span><span class="text"></span><span class="bar"><span></span></span></div>
+<script src="../stage-host.js"></script>
+<script src="stage-pen.js"></script>
+<script src="stage-sound.js"></script>
+<script src="stage.js"></script>
+<script type="module" src="figure3d.js"></script>
+</body>
+</html>

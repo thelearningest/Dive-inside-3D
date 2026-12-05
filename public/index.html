@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dive inside</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div class="studio-shell">
+  <iframe
+    id="stage-frame"
+    class="stage-frame"
+    src="/card.html"
+    title="Interactive 3D model stage"
+  ></iframe>
+
+  <svg id="pointer-overlay" class="pointer-overlay" aria-hidden="true">
+    <path id="pointer-shadow" class="pointer-shadow" d=""></path>
+    <path id="pointer-line" class="pointer-line" d=""></path>
+    <circle id="pointer-origin" class="pointer-origin" r="4" cx="-100" cy="-100"></circle>
+    <circle id="pointer-ring" class="pointer-ring" r="12" cx="-100" cy="-100"></circle>
+    <circle id="pointer-target" class="pointer-target" r="5" cx="-100" cy="-100"></circle>
+  </svg>
+
+  <header class="top-bar">
+    <nav class="crumb-pill" aria-label="Depth trail">
+      <span class="brand-name">Dive inside</span>
+      <span class="crumb-sep" aria-hidden="true">›</span>
+      <span id="crumb-trail" class="crumb-trail">
+        <button type="button" class="crumb-btn is-current">Body</button>
+      </span>
+    </nav>
+
+    <div class="status-pill" role="status" aria-live="polite">
+      <span id="status-dot" class="status-dot is-building"></span>
+      <span id="status-text">Loading stage…</span>
+    </div>
+  </header>
+
+  <aside id="part-chip" class="part-chip" hidden aria-live="polite">
+    <div class="part-chip-copy">
+      <div id="part-chip-name" class="part-chip-name"></div>
+      <div id="part-chip-hint" class="part-chip-hint">Clicked part · drag to turn, scroll to zoom</div>
+    </div>
+    <button type="button" id="dive-btn" class="dive-btn">
+      <span>What's inside?</span>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M5 12h14"></path>
+        <path d="m12 5 7 7-7 7"></path>
+      </svg>
+    </button>
+    <button type="button" id="part-chip-close" class="icon-btn" aria-label="Clear selected part">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M18 6 6 18"></path>
+        <path d="m6 6 12 12"></path>
+      </svg>
+    </button>
+  </aside>
+
+  <footer class="bottom-dock-wrap">
+    <div id="caption-pill" class="caption-pill" aria-live="polite">
+      <div id="caption-text" class="caption-text"></div>
+      <button type="button" id="walkthrough-btn" class="walkthrough-btn" title="Step the pointer through each part mentioned">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="6 3 20 12 6 21 6 3"></polygon>
+        </svg>
+        <span id="walkthrough-label">Follow</span>
+      </button>
+    </div>
+
+    <div id="inline-error" class="inline-error" hidden role="alert"></div>
+
+    <form id="ask-form" class="command-dock" autocomplete="off">
+      <button type="button" id="talk-btn" class="talk-btn">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path>
+          <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+          <line x1="12" x2="12" y1="19" y2="22"></line>
+        </svg>
+        <span id="talk-label">Hold to talk</span>
+        <span class="voice-bars" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
+      </button>
+
+      <input
+        id="question-input"
+        class="dock-input"
+        type="text"
+        placeholder="Ask out loud or type a backup question…"
+        aria-label="Ask a question"
+      >
+
+      <button type="submit" id="send-btn" class="send-btn" aria-label="Send question">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M5 12h14"></path>
+          <path d="m12 5 7 7-7 7"></path>
+        </svg>
+      </button>
+    </form>
+  </footer>
+</div>
+
+<script type="module" src="/app.js"></script>
+</body>
+</html>

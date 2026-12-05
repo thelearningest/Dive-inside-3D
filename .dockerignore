@@ -1,0 +1,11 @@
+.git
+.gitignore
+.env
+.env.*
+node_modules
+reference
+docs
+CLAUDE.md
+START_PROMPT.md
+*.log
+.DS_Store

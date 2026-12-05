@@ -1,0 +1,14 @@
+{
+  "name": "dive-inside",
+  "version": "0.1.0",
+  "private": false,
+  "description": "Ask out loud, get an interactive 3D model in seconds that you can turn, click, and dive inside.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node server.mjs"
+  }
+}
