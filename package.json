@@ -10,5 +10,8 @@
   },
   "scripts": {
     "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@google/genai": "^3.7.0"
   }
 }

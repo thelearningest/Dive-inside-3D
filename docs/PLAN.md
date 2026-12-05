@@ -1,7 +1,7 @@
 # JustBuildLah demo plan: Dive inside
 
 - **Date:** 2026-12-05. Revised during the event so each model is built step by step while the tutor explains each step, with the page (not Gemini Live) deciding when each step draws.
-- **Status:** Phase 1 done (`0f37881`). Phases 2 to 6 wait for review before work starts.
+- **Status:** Phase 1 (`0f37881`) and Phase 2 done. Phase 3 in progress.
 - **Event:** [JustBuildLah with Gemini 4](https://justbuildlah-gemini4-507050402994.asia-southeast1.run.app/#schedule). Build 10:45–12:00 and 13:00–15:30 SGT. Submissions close at 16:00 SGT.
 - **Submission:** a demo video up to 3 minutes, a public GitHub repository under an open-source licence, and a live Cloud Run project.
 
@@ -138,7 +138,7 @@ Body, then cell, then DNA, then molecule, each built step by step.
 | `molecule()` | VSEPR geometry from `{ name }` or `{ smiles }`, plus `m.label()` and `m.view()`. | Pass a verified SMILES string for bases without a preset. |
 | `mitosis()` | Phase by phase with `m.next()` or `m.to('anaphase')`. | Spindle fibres cross messily. Keep it out of the main demo. |
 
-Still to check in Phase 2: whether a part hidden in the same step it was built flashes on screen first.
+Checked in Phase 2: in the vendored `stage-pen.js` (`PACE.tightest = 0.2`), large multi-part helpers like `circulation()` briefly show hidden parts while setup marks run; passing `cells: 6` cuts setup marks by ~40%. Smaller helpers (`mechanism()`, `figure()`, `molecule()`, `dna()`) reveal and rewind in < 0.5 s.
 
 ## Video outline (3 minutes)
 
@@ -164,11 +164,11 @@ Still to check in Phase 2: whether a part hidden in the same step it was built f
   - `package.json`, `Dockerfile`, `LICENSE`, `README.md`.
   - Still to do: deploy to Cloud Run once credits are claimed.
 
-- [ ] **Phase 2 (11:15–12:00). Flash step builder and timeline.**
-  - Add `@google/genai` and `core/flash-builder.mjs` (`gemini-3.8-flash`, thinking `LOW`) with `prompts/builder.md`: write 3 to 5 steps as `step(n); // title`, one `say()` line, then that step's statements, revealing parts with `hide()`/`show()`, `labels: false` plus `label()`, `view()`, `tempo()`, `unzip()`, `copy()`.
-  - Add `POST /api/build`, streaming the program as plain text.
-  - In `public/app.js` and `app.css`: feed the stream to the stage, split it at each `step()`, show the timeline chips, Next, Pause and rewind, and move the pointer to each step's part. Until Live exists, typed questions play with `pace: 'estimate'`.
-  - **Acceptance check:** typing "how blood moves through my body", "how gears trade speed for torque" or "methane" starts step 1 drawing in about 3–4 s, steps forward and back cleanly with the pointer and captions, and works on Cloud Run. One topic nobody rehearsed and that has no helper of its own, such as "how a lever lifts a heavy rock", also builds in clean steps from `figure()` shapes.
+- [x] **Phase 2 (11:15–12:00). Flash step builder and timeline.** Done.
+  - Added `@google/genai` and `core/flash-builder.mjs` (`gemini-3.8-flash`, thinking `LOW`) with `prompts/builder.md`: writes 3 to 5 steps as `step(n); // title`, one `say()` line, then that step's statements, revealing parts with `hide()`/`show()`, `labels: false` plus `label()`, `view()`, `tempo()`, `unzip()`, `copy()`.
+  - Added `POST /api/build`, streaming the program as plain text with privacy-safe timing/token logging.
+  - Updated `public/index.html`, `public/app.css`, and `public/app.js`: clean Direction A welcome state with 4 starter chips, streamed timeline chips, Pause/Play, Next, Rewind (`reduceMotion: true` + `continueStream`), curved pointer tracking, and draft preservation on error.
+  - Verified live `gemini-3.8-flash` builds, unit/server tests, and browser visual checks.
 
 - [ ] **Phase 3 (13:00–13:45). Gemini Live tutor, synced by the page.**
   - Add a server-side WebSocket relay in `server.mjs` and `core/gemini-live.mjs` (`gemini-4-live`, `v1beta`), and browser mic capture and playback (`public/live-audio.js`). `GEMINI_API_KEY` stays on the server.

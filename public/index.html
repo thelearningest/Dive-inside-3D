@@ -25,18 +25,32 @@
 
   <header class="top-bar">
     <nav class="crumb-pill" aria-label="Depth trail">
-      <span class="brand-name">Dive inside</span>
-      <span class="crumb-sep" aria-hidden="true">›</span>
-      <span id="crumb-trail" class="crumb-trail">
-        <button type="button" class="crumb-btn is-current">Body</button>
-      </span>
+      <button type="button" id="brand-home" class="brand-name">Dive inside</button>
+      <span id="crumb-sep" class="crumb-sep" hidden aria-hidden="true">›</span>
+      <span id="crumb-trail" class="crumb-trail" hidden></span>
     </nav>
-
-    <div class="status-pill" role="status" aria-live="polite">
-      <span id="status-dot" class="status-dot is-building"></span>
-      <span id="status-text">Loading stage…</span>
-    </div>
   </header>
+
+  <section id="welcome-layer" class="welcome-layer" aria-label="Welcome">
+    <div class="welcome-inner">
+      <h1 class="welcome-title">Ask how something works and see it in 3D</h1>
+      <div class="starter-grid">
+        <button type="button" class="starter-chip" data-starter="How blood moves through my body">
+          <span class="chip-tag">Dive inside</span>
+          How blood moves through my body
+        </button>
+        <button type="button" class="starter-chip" data-starter="How gears trade speed for torque">
+          How gears trade speed for torque
+        </button>
+        <button type="button" class="starter-chip" data-starter="Methane">
+          Methane molecule
+        </button>
+        <button type="button" class="starter-chip" data-starter="How a lever lifts a heavy rock">
+          How a lever lifts a heavy rock
+        </button>
+      </div>
+    </div>
+  </section>
 
   <aside id="part-chip" class="part-chip" hidden aria-live="polite">
     <div class="part-chip-copy">
@@ -59,7 +73,22 @@
   </aside>
 
   <footer class="bottom-dock-wrap">
-    <div id="caption-pill" class="caption-pill" aria-live="polite">
+    <div id="timeline-bar" class="timeline-bar" hidden role="region" aria-label="Lesson steps">
+      <div id="timeline-steps" class="timeline-steps" role="list"></div>
+      <div class="timeline-controls">
+        <button type="button" id="pause-btn" class="timeline-ctrl-btn" title="Pause or resume playback">
+          <span id="pause-label">Pause</span>
+        </button>
+        <button type="button" id="next-btn" class="timeline-ctrl-btn is-primary" title="Advance to next step">
+          <span id="next-label">Next</span>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m9 18 6-6-6-6"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div id="caption-pill" class="caption-pill" hidden aria-live="polite">
       <div id="caption-text" class="caption-text"></div>
       <button type="button" id="walkthrough-btn" class="walkthrough-btn" title="Step the pointer through each part mentioned">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -86,14 +115,17 @@
         id="question-input"
         class="dock-input"
         type="text"
-        placeholder="Ask out loud or type a backup question…"
+        placeholder="Ask out loud or type a question…"
         aria-label="Ask a question"
       >
 
       <button type="submit" id="send-btn" class="send-btn" aria-label="Send question">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg class="icon-send" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M5 12h14"></path>
           <path d="m12 5 7 7-7 7"></path>
+        </svg>
+        <svg class="icon-stop" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <rect x="4" y="4" width="16" height="16" rx="3"></rect>
         </svg>
       </button>
     </form>
