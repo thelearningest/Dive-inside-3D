@@ -8,7 +8,10 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildStepProgram, createGenAIClient } from './core/flash-builder.mjs';
+import { WebSocketServer } from 'ws';
+import { buildStepProgram, createGenAIClient, parseSteps } from './core/flash-builder.mjs';
+import { connectLiveTutor, createLiveGenAIClient } from './core/gemini-live.mjs';
+import { clientIpFromRequest, createGuardrails } from './core/guardrails.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -159,9 +162,29 @@ function securityHeadersFor(filePath) {
   };
 }
 
-export function createServer({ log = line => console.log(line), buildProgram = null } = {}) {
+function isSameOriginUpgrade(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  const host = req.headers.host;
+  if (!host) return false;
+  try {
+    const parsed = new URL(origin);
+    return parsed.host === host;
+  } catch {
+    return false;
+  }
+}
+
+export function createServer({
+  log = line => console.log(line),
+  buildProgram = null,
+  connectLive = null,
+  guardrails = createGuardrails(),
+} = {}) {
   let cachedClient = null;
   let cachedKey = null;
+  let cachedLiveClient = null;
+  let cachedLiveKey = null;
 
   const getAiClient = () => {
     const key = getGeminiApiKey();
@@ -173,7 +196,17 @@ export function createServer({ log = line => console.log(line), buildProgram = n
     return cachedClient;
   };
 
-  return http.createServer(async (req, res) => {
+  const getLiveClient = () => {
+    const key = getGeminiApiKey();
+    if (!key) return null;
+    if (!cachedLiveClient || cachedLiveKey !== key) {
+      cachedLiveClient = createLiveGenAIClient(key);
+      cachedLiveKey = key;
+    }
+    return cachedLiveClient;
+  };
+
+  const server = http.createServer(async (req, res) => {
     const started = performance.now();
     const method = req.method || 'GET';
     const pathname = (req.url || '/').split('?')[0];
@@ -219,6 +252,12 @@ export function createServer({ log = line => console.log(line), buildProgram = n
     if (pathname === '/api/build') {
       if (method !== 'POST') {
         return finish(405, 'Method not allowed.', { Allow: 'POST' }, 'api/build');
+      }
+
+      const ip = clientIpFromRequest(req);
+      const allowed = guardrails.checkBuild(ip);
+      if (!allowed.ok) {
+        return finishJson(allowed.status, { error: allowed.message }, 'api/build');
       }
 
       let body;
@@ -291,6 +330,7 @@ export function createServer({ log = line => console.log(line), buildProgram = n
         }
 
         res.end();
+        if (usageInfo) guardrails.recordFlashUsage(usageInfo);
         const totalMs = Math.round(performance.now() - started);
         const firstMs = usageInfo?.firstChunkMs ?? '-';
         const inTok = usageInfo?.input ?? '-';
@@ -350,6 +390,288 @@ export function createServer({ log = line => console.log(line), buildProgram = n
       path.relative(PUBLIC_DIR, filePath),
     );
   });
+
+  // WebSocket relay for Gemini Live (/api/live)
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
+
+  server.on('upgrade', (req, socket, head) => {
+    const pathname = (req.url || '/').split('?')[0];
+    if (pathname !== '/api/live') {
+      socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    if (!isSameOriginUpgrade(req)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    const ip = clientIpFromRequest(req);
+    const lease = guardrails.acquireLive(ip);
+    if (!lease.ok) {
+      const statusText = lease.status === 429 ? 'Too Many Requests' : 'Service Unavailable';
+      socket.write(`HTTP/1.1 ${lease.status} ${statusText}\r\nConnection: close\r\n\r\n`);
+      socket.destroy();
+      log(`WS api/live rejected ${lease.status}`);
+      return;
+    }
+
+    if (!connectLive && !getLiveClient()) {
+      lease.release();
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      log('WS api/live rejected 503 no-key');
+      return;
+    }
+
+    // A rejected handshake never reaches the callback. Hand ownership to
+    // the WebSocket only after the upgrade succeeds.
+    socket.once('close', lease.release);
+    wss.handleUpgrade(req, socket, head, ws => {
+      socket.off('close', lease.release);
+      handleLiveSocket(ws, req, ip, lease);
+    });
+  });
+
+  async function handleLiveSocket(ws, _req, ip, lease) {
+    const started = performance.now();
+    let liveSession = null;
+    let buildSeq = 0;
+    const activeBuilds = new Map(); // callId -> AbortController
+    let closed = false;
+
+    const sendWs = payload => {
+      if (ws.readyState === 1) {
+        ws.send(JSON.stringify(payload));
+      }
+    };
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      for (const controller of activeBuilds.values()) controller.abort();
+      activeBuilds.clear();
+      if (liveSession) {
+        liveSession.close();
+        liveSession = null;
+      }
+      lease.release();
+      const totalMs = Math.round(performance.now() - started);
+      log(`WS api/live closed total=${totalMs}ms`);
+    };
+
+    ws.on('close', cleanup);
+    ws.on('error', cleanup);
+
+    async function runToolBuild(callId, args) {
+      const topic = typeof args?.topic === 'string' ? args.topic.trim().slice(0, MAX_FIELD_CHARS) : '';
+      const context = typeof args?.context === 'string' ? args.context.trim().slice(0, MAX_FIELD_CHARS) : '';
+      if (!topic) {
+        liveSession?.sendToolResult(callId, 'build_model', { ok: false, error: 'Missing topic.' });
+        return;
+      }
+
+      const check = guardrails.checkBuild(ip);
+      if (!check.ok) {
+        sendWs({ type: 'buildError', message: check.message });
+        liveSession?.sendToolResult(callId, 'build_model', { ok: false, error: check.message });
+        return;
+      }
+
+      const flashAi = buildProgram ? null : getAiClient();
+      if (!buildProgram && !flashAi) {
+        const message = 'GEMINI_API_KEY is not configured on the server.';
+        sendWs({ type: 'buildError', message });
+        liveSession?.sendToolResult(callId, 'build_model', { ok: false, error: message });
+        return;
+      }
+
+      // Cancel any earlier in-flight build so only the latest requested model streams.
+      for (const prev of activeBuilds.values()) prev.abort();
+      activeBuilds.clear();
+
+      const controller = new AbortController();
+      activeBuilds.set(callId, controller);
+      const buildId = ++buildSeq;
+      sendWs({ type: 'buildStart', buildId, topic, context });
+
+      let fullCode = '';
+      let usageInfo = null;
+      let chunks = 0;
+
+      try {
+        const generator = buildProgram
+          ? buildProgram({ topic, context, signal: controller.signal })
+          : buildStepProgram({ ai: flashAi, topic, context, signal: controller.signal });
+
+        for await (const event of generator) {
+          if (controller.signal.aborted || closed) return;
+          if (event.type === 'text' && event.text) {
+            fullCode += event.text;
+            chunks++;
+            sendWs({ type: 'buildChunk', buildId, text: event.text });
+          } else if (event.type === 'usage') {
+            usageInfo = event;
+          }
+        }
+
+        if (controller.signal.aborted || closed) return;
+
+        if (usageInfo) guardrails.recordFlashUsage(usageInfo);
+        const steps = parseSteps(fullCode);
+        const summaries = steps.map(s => ({ number: s.number, title: s.title, say: s.say }));
+
+        sendWs({ type: 'buildDone', buildId, steps: summaries });
+        log(
+          `WS build_model 200 first=${usageInfo?.firstChunkMs ?? '-'}ms total=${usageInfo?.totalMs ?? '-'}ms chunks=${chunks} in=${usageInfo?.input ?? '-'} out=${usageInfo?.output ?? '-'}`,
+        );
+
+        liveSession?.sendToolResult(
+          callId,
+          'build_model',
+          {
+            ok: true,
+            stepCount: summaries.length,
+            steps: summaries.map(s => ({ step: s.number, title: s.title, line: s.say })),
+            instruction:
+              'The page will now guide each step one at a time. Wait for each step turn, explain everything in plain everyday language without unexplained jargon, and do not call build_model while narrating.',
+          },
+          { scheduling: 'WHEN_IDLE' },
+        );
+      } catch (err) {
+        if (controller.signal.aborted || closed) return;
+        const mapped = classifyGeminiError(err);
+        log(`WS build_model ${mapped.status}`);
+        sendWs({ type: 'buildError', buildId, message: mapped.message });
+        liveSession?.sendToolResult(
+          callId,
+          'build_model',
+          { ok: false, error: mapped.message },
+          { scheduling: 'WHEN_IDLE' },
+        );
+      } finally {
+        if (activeBuilds.get(callId) === controller) activeBuilds.delete(callId);
+      }
+    }
+
+    const onEvent = event => {
+      if (closed) return;
+      switch (event.type) {
+        case 'ready':
+          sendWs({ type: 'ready', maxSessionMs: lease.maxSessionMs });
+          log(`WS api/live ready ${Math.round(performance.now() - started)}ms`);
+          break;
+        case 'audio':
+          sendWs({ type: 'audio', data: event.data, sampleRate: event.sampleRate });
+          break;
+        case 'transcript':
+          sendWs({ type: 'transcript', text: event.text });
+          break;
+        case 'interrupted':
+          sendWs({ type: 'interrupted' });
+          break;
+        case 'turnComplete':
+          sendWs({
+            type: 'turnComplete',
+            interactionStatus: event.interactionStatus,
+            isIdle: event.isIdle,
+          });
+          break;
+        case 'goAway':
+          sendWs({ type: 'goAway', timeLeft: event.timeLeft });
+          break;
+        case 'usage': {
+          const delta = guardrails.recordLiveUsage(event.usage);
+          const snap = guardrails.snapshot();
+          log(`WS api/live usage delta=$${delta.toFixed(4)} daily=$${snap.spentUsd.toFixed(4)}`);
+          if (snap.spentUsd >= snap.dailyUsdCap) {
+            sendWs({ type: 'error', code: 'budget_cap', message: 'Daily usage cap reached for this demo instance.' });
+            ws.close(1000, 'budget cap');
+          }
+          break;
+        }
+        case 'toolCancel':
+          for (const id of event.ids || []) {
+            const ctrl = activeBuilds.get(id);
+            if (ctrl) {
+              ctrl.abort();
+              activeBuilds.delete(id);
+            }
+          }
+          break;
+        case 'toolCall':
+          if (event.name === 'build_model') {
+            runToolBuild(event.id, event.args);
+          } else {
+            liveSession?.sendToolResult(event.id, event.name, {
+              ok: false,
+              error: 'Unknown tool.',
+            });
+          }
+          break;
+        case 'error':
+          sendWs({ type: 'error', code: event.code || 'live_error', message: event.message });
+          if (event.code === 'session_limit') {
+            ws.close(1000, 'session limit');
+          }
+          break;
+        case 'close':
+          if (ws.readyState === 1) ws.close(1000, event.reason || 'live closed');
+          break;
+      }
+    };
+
+    try {
+      const openFn = connectLive || (opts => connectLiveTutor({ ai: getLiveClient(), ...opts }));
+      liveSession = await openFn({
+        maxSessionMs: lease.maxSessionMs,
+        onEvent,
+      });
+      if (closed) {
+        liveSession.close();
+        return;
+      }
+    } catch (err) {
+      const mapped = classifyGeminiError(err);
+      log(`WS api/live connect-error ${mapped.status}`);
+      sendWs({ type: 'error', code: 'connect_failed', message: mapped.message });
+      ws.close(1011, 'connect failed');
+      cleanup();
+      return;
+    }
+
+    ws.on('message', raw => {
+      if (closed || !liveSession) return;
+      let msg;
+      try {
+        msg = JSON.parse(String(raw));
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg !== 'object') return;
+      switch (msg.type) {
+        case 'activityStart':
+          liveSession.startActivity();
+          break;
+        case 'audio':
+          if (typeof msg.data === 'string' && msg.data.length > 0 && msg.data.length < 300_000) {
+            liveSession.sendAudio(msg.data);
+          }
+          break;
+        case 'activityEnd':
+          liveSession.endActivity();
+          break;
+        case 'text':
+          if (typeof msg.text === 'string' && msg.text.trim()) {
+            liveSession.sendTextTurn(msg.text.trim().slice(0, 1200));
+          }
+          break;
+      }
+    });
+  }
+
+  return server;
 }
 
 const isEntrypoint =

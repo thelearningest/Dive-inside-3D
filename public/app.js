@@ -1,9 +1,13 @@
-// Dive inside — Studio Canvas host controller (Phase 2).
+// Dive inside — Studio Canvas host controller (Phase 3).
 //
 // Connects to the isolated card frame (/card.html) via same-origin postMessage,
-// streams step-by-step 3D programs from POST /api/build into OpenClicky's stage,
-// drives step synchronization, timeline chips, Pause, Next, and Rewind, and
-// links spoken/displayed caption terms directly to live 3D part anchors.
+// streams step-by-step 3D programs from Flash (via POST /api/build or Gemini
+// Live's build_model tool), synchronizes Gemini Live voice turns to each 3D
+// step via pace:'speech' (lineDue -> Live text turn -> first audio chunk =
+// lineStarted -> turnComplete + playback idle = lineEnded), and drives the
+// build timeline, Pause, Next, Rewind, and live curved pointer.
+
+import { LiveAudioPlayer, MicCapture } from './live-audio.js';
 
 const frame = document.getElementById('stage-frame');
 const pointerOverlay = document.getElementById('pointer-overlay');
@@ -52,7 +56,7 @@ const state = {
   walkthroughTimer: null,
   walkthroughIndex: -1,
 
-  // Phase 2 lesson & timeline playback state
+  // Lesson & timeline playback state
   buildId: 0,
   buildAbort: null,
   isBuilding: false,
@@ -69,18 +73,44 @@ const state = {
   rewindStartedAt: null,
   lastRewindMs: null,
   lastFirstStepMs: null,
+  buildStartedAt: null,
   stageFeedPausedForRewind: false,
   hasMultiStepLesson: false,
-
-  // A question sent but not yet on stage: { label, startedAt, streaming, ticker }.
-  pending: null,
-  // The last question, for Try again and for putting a draft back on failure.
-  lastAsk: null,
+  liveDriven: false,
 };
 
-// Gemini can take a long time before its first token. Say so at SLOW_NOTE_MS, give up at GIVE_UP_MS.
-const SLOW_NOTE_MS = 15000;
-const GIVE_UP_MS = 45000;
+const live = {
+  ws: null,
+  connecting: null,
+  ready: false,
+  holding: null,
+  modelBusy: false,
+  transcriptBuf: '',
+  activeBuildId: null,
+  narratingStep: null, // { k, text, stepIdx, startedSent, turnCompleted, fallbackTimer }
+  queuedStep: null,    // { k, text }
+  interruptedTurn: false,
+};
+
+const audioPlayer = new LiveAudioPlayer({
+  onFirstChunk() {
+    if (live.narratingStep && !live.narratingStep.startedSent) {
+      markLiveStepStarted();
+    }
+  },
+  onIdle() {
+    maybeCompleteLiveStep();
+    maybeDispatchQueuedStep();
+  },
+});
+
+const mic = new MicCapture({
+  onChunk(base64Pcm16k) {
+    if (live.holding && live.ready) {
+      sendLive({ type: 'audio', data: base64Pcm16k });
+    }
+  },
+});
 
 function normalize(value) {
   return String(value || '')
@@ -93,119 +123,14 @@ function escapeRegExp(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function setStatus() {
-  // Top-right status pill removed per Direction A; keep hook as no-op for callers.
-}
-
-function showNotice(message, action = null) {
+function showNotice(message) {
   if (!message) {
     inlineError.hidden = true;
     inlineError.textContent = '';
     return;
   }
   inlineError.textContent = message;
-  if (action) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'notice-action';
-    btn.textContent = action.label;
-    btn.addEventListener('click', () => {
-      showNotice('');
-      action.onClick();
-    });
-    inlineError.append(' ', btn);
-  }
   inlineError.hidden = false;
-}
-
-// While a question is being built and the box is empty, the send button stops the build.
-// Typing turns it back into Send, so Enter always does something.
-function updateSendButton() {
-  const stopMode = state.isBuilding && !questionInput.value.trim();
-  sendBtn.disabled = false;
-  sendBtn.classList.toggle('is-stop', stopMode);
-  sendBtn.setAttribute('aria-label', stopMode ? 'Stop building' : 'Send question');
-}
-
-function renderPending() {
-  const pending = state.pending;
-  if (!pending) return;
-  const elapsedMs = performance.now() - pending.startedAt;
-  const seconds = Math.floor(elapsedMs / 1000);
-  const slow = !pending.streaming && elapsedMs >= SLOW_NOTE_MS ? 'Gemini is slow right now. ' : '';
-  const verb = pending.streaming ? 'Drawing' : 'Writing';
-
-  captionTextEl.innerHTML = '';
-  const echo = document.createElement('span');
-  echo.className = 'ask-echo';
-  echo.textContent = pending.label;
-  const progress = document.createElement('span');
-  progress.className = 'ask-progress';
-  progress.textContent = `${slow}${verb} step 1… ${seconds}s`;
-  captionTextEl.append(echo, progress);
-  pointerOverlay.classList.remove('is-visible');
-}
-
-function stopPending() {
-  if (!state.pending) return;
-  window.clearInterval(state.pending.ticker);
-  state.pending = null;
-  if (captionPillEl) captionPillEl.classList.remove('is-pending');
-}
-
-function startPending(label) {
-  stopPending();
-  state.pending = {
-    label,
-    startedAt: performance.now(),
-    streaming: false,
-    ticker: window.setInterval(() => {
-      if (!state.pending) return;
-      if (!state.pending.streaming && performance.now() - state.pending.startedAt >= GIVE_UP_MS) {
-        cancelBuild('timeout');
-        return;
-      }
-      renderPending();
-    }, 1000),
-  };
-  if (welcomeLayer) welcomeLayer.hidden = true;
-  if (captionPillEl) {
-    captionPillEl.hidden = false;
-    captionPillEl.classList.add('is-pending');
-  }
-  renderPending();
-}
-
-function cancelBuild(why = 'stopped') {
-  const controller = state.buildAbort;
-  if (!controller) return;
-  controller.why = why;
-  state.buildAbort = null;
-  controller.abort();
-}
-
-// A build ended before anything reached the stage: put the previous view and the draft back.
-function failBuild(message) {
-  stopPending();
-  state.isBuilding = false;
-  state.buildAbort = null;
-  const ask = state.lastAsk;
-  if (ask && ask.draft && !questionInput.value.trim()) questionInput.value = ask.draft;
-  if (state.hasMultiStepLesson) {
-    // The old lesson was held while waiting: leave it paused so Play or Next carries on.
-    if (state.pendingLineDue) state.paused = true;
-    renderCaption();
-    renderTimeline();
-  } else {
-    if (welcomeLayer) welcomeLayer.hidden = false;
-    if (captionPillEl) captionPillEl.hidden = true;
-  }
-  updateSendButton();
-  if (message && ask) {
-    showNotice(message, { label: 'Try again', onClick: () => buildTopic(ask.topic, ask.context) });
-  } else if (message) {
-    showNotice(message);
-  }
 }
 
 function setBreadcrumb(label) {
@@ -226,34 +151,6 @@ function setBreadcrumb(label) {
   btn.className = 'crumb-btn is-current';
   btn.textContent = shortLabel;
   crumbTrail.appendChild(btn);
-}
-
-function resetToWelcome() {
-  cancelBuild();
-  stopPending();
-  clearStepTimer();
-  stopWalkthrough();
-  clearSelection();
-  showNotice('');
-  state.isBuilding = false;
-  state.streamDone = false;
-  state.programSource = '';
-  state.steps = [];
-  state.currentStepIdx = -1;
-  state.stepOffset = 0;
-  state.activeLineK = null;
-  state.pendingLineDue = null;
-  state.paused = false;
-  state.rewoundAt = null;
-  state.hasMultiStepLesson = false;
-  state.captionText = '';
-  updateSendButton();
-  sendToStage({ type: 'clear' });
-  setBreadcrumb('');
-  if (welcomeLayer) welcomeLayer.hidden = false;
-  if (captionPillEl) captionPillEl.hidden = true;
-  timelineBar.hidden = true;
-  questionInput.placeholder = 'Ask out loud or type a question…';
 }
 
 function sendToStage(message) {
@@ -339,7 +236,6 @@ function estimateStepMs(text) {
     .trim()
     .split(/\s+/)
     .filter(Boolean).length;
-  // About 2.4 words/sec plus a short visual beat so each step reads comfortably.
   return Math.max(2600, Math.min(8200, Math.round((words / 2.4) * 1000 + 950)));
 }
 
@@ -348,6 +244,389 @@ function clearStepTimer() {
     window.clearTimeout(state.stepTimer);
     state.stepTimer = null;
   }
+}
+
+function clearLiveStepTimers() {
+  if (live.narratingStep && live.narratingStep.fallbackTimer != null) {
+    window.clearTimeout(live.narratingStep.fallbackTimer);
+    live.narratingStep.fallbackTimer = null;
+  }
+}
+
+// ------------------------------------------------------------------ Gemini Live WebSocket
+
+function liveWsUrl() {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/api/live`;
+}
+
+function sendLive(payload) {
+  if (live.ws && live.ws.readyState === WebSocket.OPEN) {
+    live.ws.send(JSON.stringify(payload));
+    return true;
+  }
+  return false;
+}
+
+function closeLiveSession() {
+  const pending = live.narratingStep || live.queuedStep;
+  clearLiveStepTimers();
+  live.holding = null;
+  live.ready = false;
+  live.modelBusy = false;
+  live.interruptedTurn = false;
+  live.narratingStep = null;
+  live.queuedStep = null;
+  live.connecting = null;
+  mic.destroy();
+  talkBtn.classList.remove('is-listening');
+  talkLabel.textContent = 'Hold to talk';
+  audioPlayer.flush();
+  if (live.ws) {
+    try {
+      live.ws.close();
+    } catch {
+      // Ignore.
+    }
+    live.ws = null;
+  }
+  if (state.liveDriven) {
+    state.liveDriven = false;
+    if (pending) handleLineDue(pending.k, pending.text);
+  }
+}
+
+function ensureLiveConnected() {
+  if (live.ws && live.ws.readyState === WebSocket.OPEN && live.ready) {
+    return Promise.resolve(true);
+  }
+  if (live.connecting) return live.connecting;
+
+  live.connecting = new Promise((resolve, reject) => {
+    const ws = new WebSocket(liveWsUrl());
+    live.ws = ws;
+    live.ready = false;
+
+    const connectTimeout = window.setTimeout(() => {
+      if (!live.ready) {
+        try {
+          ws.close();
+        } catch {
+          // Ignore.
+        }
+        reject(new Error('Voice tutor took too long to connect.'));
+      }
+    }, 10000);
+
+    ws.addEventListener('message', event => {
+      if (live.ws !== ws) return;
+      let msg;
+      try {
+        msg = JSON.parse(String(event.data));
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg !== 'object') return;
+
+      if (msg.type === 'ready') {
+        window.clearTimeout(connectTimeout);
+        live.ready = true;
+        live.connecting = null;
+        resolve(true);
+        return;
+      }
+
+      handleLiveServerMessage(msg);
+    });
+
+    ws.addEventListener('error', () => {
+      window.clearTimeout(connectTimeout);
+      if (live.ws !== ws) return;
+      if (!live.ready) {
+        live.connecting = null;
+        reject(new Error('Could not connect to the voice tutor.'));
+      }
+    });
+
+    ws.addEventListener('close', () => {
+      window.clearTimeout(connectTimeout);
+      if (live.ws === ws) {
+        if (!live.ready && live.holding) showNotice('Voice tutor session closed before connecting.');
+        live.ws = null;
+        closeLiveSession();
+      }
+      reject(new Error('Voice tutor session closed before connecting.'));
+    });
+  });
+
+  return live.connecting;
+}
+
+function startLessonStream({ topic, liveDriven }) {
+  clearStepTimer();
+  clearLiveStepTimers();
+  stopWalkthrough();
+  showNotice('');
+
+  setBreadcrumb(topic);
+  clearSelection();
+  if (welcomeLayer) welcomeLayer.hidden = true;
+  if (captionPillEl) captionPillEl.hidden = false;
+  questionInput.placeholder = 'Ask out loud or type a follow-up question…';
+
+  state.knownParts = [];
+  state.stepPartsBefore = new Set();
+  state.programSource = '';
+  state.steps = [];
+  state.streamDone = false;
+  state.currentStepIdx = -1;
+  state.stepOffset = 0;
+  state.activeLineK = null;
+  state.pendingLineDue = null;
+  state.paused = false;
+  state.rewoundAt = null;
+  state.stageFeedPausedForRewind = false;
+  state.hasMultiStepLesson = true;
+  state.liveDriven = Boolean(liveDriven);
+  state.buildStartedAt = performance.now();
+  state.lastFirstStepMs = null;
+
+  live.narratingStep = null;
+  live.queuedStep = null;
+
+  if (!liveDriven || !live.transcriptBuf) {
+    state.captionText = 'Building your 3D model step by step…';
+    renderCaption();
+  }
+  renderTimeline();
+
+  const { w, h } = computeStageGeometry();
+  sendToStage({ type: 'beginStream', w, h, pace: 'speech', reduceMotion: false });
+}
+
+function handleLiveServerMessage(msg) {
+  switch (msg.type) {
+    case 'audio':
+      if (mic.capturing) break;
+      live.interruptedTurn = false;
+      live.modelBusy = true;
+      audioPlayer.push(msg.data, msg.sampleRate || 24000);
+      break;
+
+    case 'transcript':
+      if (mic.capturing) break;
+      if (typeof msg.text === 'string' && msg.text) {
+        if (captionPillEl) captionPillEl.hidden = false;
+        live.transcriptBuf += msg.text;
+        state.captionText = live.transcriptBuf.trim();
+        renderCaption();
+        if (!state.selectedPart) {
+          const mentioned = getMentionedPartsInOrder();
+          if (mentioned.length > 0) {
+            const latest = mentioned[mentioned.length - 1];
+            if (normalize(latest) !== normalize(state.activePart)) {
+              pointAtPart(latest, { select: false });
+            }
+          }
+        }
+      }
+      break;
+
+    case 'interrupted':
+      live.interruptedTurn = true;
+      interruptNarration();
+      break;
+
+    case 'turnComplete':
+      // Live also completes the interrupted turn. That completion cannot
+      // release a queued step while the learner's reply is still pending.
+      if (live.interruptedTurn) {
+        live.interruptedTurn = false;
+        break;
+      }
+      if (msg.isIdle !== false) {
+        live.modelBusy = false;
+        if (live.narratingStep) {
+          live.narratingStep.turnCompleted = true;
+          maybeCompleteLiveStep();
+        } else {
+          maybeDispatchQueuedStep();
+        }
+      }
+      break;
+
+    case 'buildStart':
+      live.activeBuildId = msg.buildId;
+      state.isBuilding = true;
+      startLessonStream({ topic: msg.topic || '3D Model', liveDriven: true });
+      break;
+
+    case 'buildChunk':
+      if (msg.buildId !== live.activeBuildId) return;
+      state.programSource += msg.text || '';
+      state.steps = parseSteps(state.programSource);
+      renderTimeline();
+      if (!state.stageFeedPausedForRewind) {
+        sendToStage({ type: 'feed', code: state.programSource, done: false });
+      }
+      break;
+
+    case 'buildDone':
+      if (msg.buildId !== live.activeBuildId) return;
+      state.streamDone = true;
+      state.isBuilding = false;
+      renderTimeline();
+      if (!state.stageFeedPausedForRewind) {
+        sendToStage({ type: 'feed', code: state.programSource, done: true });
+      }
+      break;
+
+    case 'buildError':
+      state.isBuilding = false;
+      showNotice(msg.message || 'Could not generate a 3D model right now.');
+      break;
+
+    case 'goAway':
+      showNotice('Voice session will refresh soon — hold to talk anytime to reconnect.');
+      break;
+
+    case 'error':
+      showNotice(msg.message || 'Voice tutor encountered an error.');
+      break;
+  }
+}
+
+function markLiveStepStarted() {
+  const ns = live.narratingStep;
+  if (!ns || ns.startedSent) return;
+  ns.startedSent = true;
+  if (ns.fallbackTimer != null) {
+    window.clearTimeout(ns.fallbackTimer);
+    ns.fallbackTimer = null;
+  }
+  sendToStage({ type: 'lineStarted', k: ns.k });
+}
+
+function maybeCompleteLiveStep() {
+  const ns = live.narratingStep;
+  if (!ns || !ns.turnCompleted) return;
+  if (audioPlayer.isPlaying()) return;
+
+  if (!ns.startedSent) markLiveStepStarted();
+  clearLiveStepTimers();
+  const endedK = ns.k;
+  live.narratingStep = null;
+  if (state.activeLineK === endedK) {
+    state.activeLineK = null;
+    sendToStage({ type: 'lineEnded', k: endedK });
+  }
+  renderTimeline();
+}
+
+function dispatchStepToLive(k, text) {
+  if (!live.ready) {
+    state.liveDriven = false;
+    startTimerStepLine(k, text);
+    return;
+  }
+
+  clearStepTimer();
+  clearLiveStepTimers();
+  stopWalkthrough();
+
+  const stepIdx = state.stepOffset + k;
+  state.pendingLineDue = null;
+  state.activeLineK = k;
+  state.currentStepIdx = stepIdx;
+  state.stepPartsBefore = new Set(state.knownParts.map(normalize));
+
+  state.activePart = null;
+  state.anchor = null;
+  sendToHost({ type: 'pointPart', name: null });
+  pointerOverlay.classList.remove('is-visible');
+
+  // Show the step text immediately until Live's spoken transcription streams in.
+  live.transcriptBuf = '';
+  state.captionText = String(text || '');
+  renderCaption();
+  const initialTarget = pickBestPartForCurrentCaption();
+  if (initialTarget) pointAtPart(initialTarget, { select: false });
+  renderTimeline();
+
+  audioPlayer.beginTurn();
+  live.modelBusy = true;
+
+  const fallbackTimer = window.setTimeout(() => {
+    if (live.narratingStep && live.narratingStep.k === k && !live.narratingStep.startedSent) {
+      markLiveStepStarted();
+    }
+  }, 2400);
+
+  live.narratingStep = {
+    k,
+    text,
+    stepIdx,
+    startedSent: false,
+    turnCompleted: false,
+    fallbackTimer,
+  };
+
+  const stepNum = stepIdx + 1;
+  const isFinal =
+    state.streamDone && state.steps.length > 0 && stepIdx === state.steps.length - 1;
+  const prompt = isFinal
+    ? `Step ${stepNum} (final step). Explain this in plain, everyday words in 1 to 2 short sentences (always explaining any technical term simply), then end with one short click checkpoint question about a visible part: ${text}`
+    : `Step ${stepNum}. Explain this in plain, everyday words in 1 to 2 short sentences, and explain any technical term simply: ${text}`;
+
+  sendLive({ type: 'text', text: prompt });
+}
+
+function maybeDispatchQueuedStep() {
+  if (!live.queuedStep || state.paused || live.holding || live.interruptedTurn) return;
+  if (live.modelBusy || audioPlayer.isPlaying() || live.narratingStep) return;
+  const next = live.queuedStep;
+  live.queuedStep = null;
+  dispatchStepToLive(next.k, next.text);
+}
+
+// ------------------------------------------------------------------ UI rendering & pointer
+
+function resetToWelcome() {
+  if (state.buildAbort) {
+    state.buildAbort.abort();
+    state.buildAbort = null;
+  }
+  clearStepTimer();
+  clearLiveStepTimers();
+  stopWalkthrough();
+  clearSelection();
+  audioPlayer.flush();
+  showNotice('');
+
+  state.isBuilding = false;
+  state.streamDone = false;
+  state.programSource = '';
+  state.steps = [];
+  state.currentStepIdx = -1;
+  state.stepOffset = 0;
+  state.activeLineK = null;
+  state.pendingLineDue = null;
+  state.paused = false;
+  state.rewoundAt = null;
+  state.hasMultiStepLesson = false;
+  state.liveDriven = false;
+  state.captionText = '';
+  live.narratingStep = null;
+  live.queuedStep = null;
+  live.transcriptBuf = '';
+
+  sendBtn.disabled = false;
+  sendToStage({ type: 'clear' });
+  setBreadcrumb('');
+  if (welcomeLayer) welcomeLayer.hidden = false;
+  if (captionPillEl) captionPillEl.hidden = true;
+  timelineBar.hidden = true;
+  questionInput.placeholder = 'Ask out loud or type a question…';
 }
 
 function renderTimeline() {
@@ -388,6 +667,7 @@ function renderTimeline() {
     state.currentStepIdx >= state.steps.length - 1 &&
     state.activeLineK === null &&
     state.pendingLineDue === null &&
+    live.queuedStep === null &&
     state.rewoundAt === null;
 
   pauseBtn.classList.toggle('is-paused', state.paused);
@@ -398,6 +678,7 @@ function renderTimeline() {
     state.rewoundAt !== null
       ? state.rewoundAt + 1 < state.steps.length
       : state.pendingLineDue !== null ||
+        live.queuedStep !== null ||
         state.activeLineK !== null ||
         state.currentStepIdx < state.steps.length - 1;
 
@@ -409,12 +690,6 @@ function renderTimeline() {
 }
 
 function renderCaption() {
-  // A question still waiting for its first step keeps the "You asked" caption, even if
-  // the stage reports parts from the previous model meanwhile.
-  if (state.pending) {
-    renderPending();
-    return;
-  }
   const text = state.captionText;
   captionTextEl.innerHTML = '';
 
@@ -506,7 +781,7 @@ function drawPointer() {
   let c2x;
   let c2y;
 
-  if (mentionEl && captionPill) {
+  if (mentionEl && captionPill && !captionPill.hidden) {
     const mentionRect = mentionEl.getBoundingClientRect();
     const pillRect = captionPill.getBoundingClientRect();
     startX =
@@ -531,7 +806,7 @@ function drawPointer() {
     c1y = startY;
     c2x = endX + pull * 0.5;
     c2y = endY;
-  } else if (captionPill) {
+  } else if (captionPill && !captionPill.hidden) {
     const pillRect = captionPill.getBoundingClientRect();
     startX = pillRect.left + pillRect.width / 2 - shellRect.left;
     startY = pillRect.top - shellRect.top - 2;
@@ -634,10 +909,13 @@ function startWalkthrough() {
   state.walkthroughTimer = window.setInterval(step, 2200);
 }
 
-// ------------------------------------------------------------------ Phase 2 step playback
+// ------------------------------------------------------------------ Step playback (Live + timer fallback)
 
 function finishActiveLine() {
   clearStepTimer();
+  clearLiveStepTimers();
+  audioPlayer.flush();
+  live.narratingStep = null;
   if (state.activeLineK === null) return;
   const endedK = state.activeLineK;
   state.activeLineK = null;
@@ -645,7 +923,7 @@ function finishActiveLine() {
   renderTimeline();
 }
 
-function startStageLine(k, text) {
+function startTimerStepLine(k, text) {
   clearStepTimer();
   stopWalkthrough();
   state.pendingLineDue = null;
@@ -654,7 +932,6 @@ function startStageLine(k, text) {
   state.currentStepIdx = stepIdx;
   state.stepPartsBefore = new Set(state.knownParts.map(normalize));
 
-  // Clear previous pointer lock until this step's part appears or matches.
   state.activePart = null;
   state.anchor = null;
   sendToHost({ type: 'pointPart', name: null });
@@ -670,8 +947,6 @@ function startStageLine(k, text) {
     pointAtPart(initialTarget, { select: false });
   }
 
-  const totalLabel = state.steps.length > 0 ? ` of ${state.steps.length}` : '';
-  setStatus(`Step ${stepIdx + 1}${totalLabel}`, 'building');
   renderTimeline();
 
   const durationMs = estimateStepMs(text);
@@ -686,25 +961,28 @@ function handleLineDue(k, text) {
   if (state.lastFirstStepMs === null && state.buildStartedAt != null) {
     state.lastFirstStepMs = Math.round(performance.now() - state.buildStartedAt);
   }
-  // The previous lesson's next line, while a new question waits for Gemini: hold it, so the
-  // "You asked" caption stays. If the new question fails, the old lesson resumes from here.
-  if (state.pending && !state.pending.streaming) {
-    state.pendingLineDue = { k, text };
-    return;
-  }
-  stopPending();
   if (state.paused) {
     state.pendingLineDue = { k, text };
     renderTimeline();
     return;
   }
-  startStageLine(k, text);
+
+  if (state.liveDriven && live.ready) {
+    live.queuedStep = { k, text };
+    maybeDispatchQueuedStep();
+    if (live.queuedStep) renderTimeline();
+    return;
+  }
+
+  startTimerStepLine(k, text);
 }
 
 function rewindToStep(targetIdx) {
   if (!state.hasMultiStepLesson || targetIdx < 0 || targetIdx >= state.steps.length) return;
   clearStepTimer();
+  clearLiveStepTimers();
   stopWalkthrough();
+  audioPlayer.flush();
   showNotice('');
 
   state.stageFeedPausedForRewind = true;
@@ -714,6 +992,8 @@ function rewindToStep(targetIdx) {
   state.rewoundAt = targetIdx;
   state.currentStepIdx = targetIdx;
   state.rewindStartedAt = performance.now();
+  live.narratingStep = null;
+  live.queuedStep = null;
 
   state.knownParts = [];
   state.stepPartsBefore = new Set();
@@ -738,7 +1018,6 @@ function rewindToStep(targetIdx) {
   const targetStep = state.steps[targetIdx];
   state.captionText = targetStep.say || targetStep.title;
   renderCaption();
-  setStatus(`Step ${targetIdx + 1} of ${state.steps.length} · paused`, 'ready');
   renderTimeline();
 }
 
@@ -748,7 +1027,6 @@ function resumeFromRewind() {
   if (nextIdx >= state.steps.length) {
     state.rewoundAt = null;
     state.paused = false;
-    setStatus('Ready', 'ready');
     renderTimeline();
     return false;
   }
@@ -758,6 +1036,8 @@ function resumeFromRewind() {
   state.stepOffset = nextIdx;
   state.pendingLineDue = null;
   state.activeLineK = null;
+  live.narratingStep = null;
+  live.queuedStep = null;
 
   const remainingCode = state.steps
     .slice(nextIdx)
@@ -781,12 +1061,16 @@ function togglePause() {
     if (state.pendingLineDue) {
       const pending = state.pendingLineDue;
       state.pendingLineDue = null;
-      startStageLine(pending.k, pending.text);
+      handleLineDue(pending.k, pending.text);
       return;
     }
-    if (state.activeLineK !== null) {
+    if (live.queuedStep) {
+      maybeDispatchQueuedStep();
+      renderTimeline();
+      return;
+    }
+    if (state.activeLineK !== null && !state.liveDriven) {
       const k = state.activeLineK;
-      setStatus(`Step ${state.currentStepIdx + 1} of ${state.steps.length}`, 'building');
       state.stepTimer = window.setTimeout(() => {
         if (!state.paused && state.activeLineK === k) finishActiveLine();
       }, 1500);
@@ -797,7 +1081,7 @@ function togglePause() {
 
   state.paused = true;
   clearStepTimer();
-  setStatus('Paused', 'ready');
+  // Keep playback and its idle callback alive. Pause holds the next line.
   renderTimeline();
 }
 
@@ -813,7 +1097,14 @@ function nextStep() {
     state.paused = false;
     const pending = state.pendingLineDue;
     state.pendingLineDue = null;
-    startStageLine(pending.k, pending.text);
+    handleLineDue(pending.k, pending.text);
+    return;
+  }
+  if (live.queuedStep) {
+    state.paused = false;
+    audioPlayer.flush();
+    live.modelBusy = false;
+    maybeDispatchQueuedStep();
     return;
   }
   if (state.activeLineK !== null) {
@@ -830,8 +1121,27 @@ async function buildTopic(topic, context = '') {
   const cleanTopic = String(topic || '').trim();
   if (!cleanTopic) return;
 
-  // A new question replaces one still building.
-  cancelBuild('replaced');
+  // If a Live voice session is already open, route typed/chip prompts through Live
+  // so the tutor narrates the new model aloud too.
+  if (live.ready) {
+    audioPlayer.unlock();
+    audioPlayer.flush();
+    clearLiveStepTimers();
+    live.narratingStep = null;
+    live.queuedStep = null;
+    live.transcriptBuf = '';
+    live.modelBusy = true;
+    questionInput.value = '';
+    showNotice('');
+    const prompt = context ? `${cleanTopic} (${context})` : cleanTopic;
+    sendLive({ type: 'text', text: prompt });
+    return;
+  }
+
+  if (state.buildAbort) {
+    state.buildAbort.abort();
+    state.buildAbort = null;
+  }
   clearStepTimer();
   stopWalkthrough();
   showNotice('');
@@ -840,24 +1150,10 @@ async function buildTopic(topic, context = '') {
   const controller = new AbortController();
   state.buildAbort = controller;
   state.isBuilding = true;
-  state.buildStartedAt = performance.now();
-  state.lastFirstStepMs = null;
-
-  // Acknowledge at once: echo the question, start the timer, empty the box (kept as a draft for failures).
-  const typed = questionInput.value.trim();
-  state.lastAsk = { topic: cleanTopic, context, draft: typed === cleanTopic ? typed : '' };
-  questionInput.value = '';
-  startPending(`You asked: ${cleanTopic}`);
-  updateSendButton();
-
-  const abortedMessage = () =>
-    controller.why === 'timeout'
-      ? `Gemini didn't answer within ${GIVE_UP_MS / 1000} seconds. Your question is back in the box.`
-      : null;
+  sendBtn.disabled = true;
 
   let response;
   try {
-    // The server sends headers with the program's first chunk, so this waits for Gemini's first token.
     response = await fetch('/api/build', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -866,55 +1162,32 @@ async function buildTopic(topic, context = '') {
     });
   } catch (err) {
     if (buildId !== state.buildId) return;
-    failBuild(err?.name === 'AbortError' ? abortedMessage() : 'Could not reach the server.');
+    state.isBuilding = false;
+    sendBtn.disabled = false;
+    if (err?.name !== 'AbortError') {
+      showNotice('Could not reach the server. Keeping your draft ready.');
+    }
     return;
   }
 
   if (buildId !== state.buildId) return;
 
   if (!response.ok || !response.body) {
-    let errorMsg = 'Could not build a 3D model right now.';
+    let errorMsg = 'Could not build a 3D model right now. Keeping your draft ready.';
     try {
       const payload = await response.json();
       if (payload && payload.error) errorMsg = payload.error;
     } catch {
       // Keep fallback message.
     }
-    failBuild(errorMsg);
+    state.isBuilding = false;
+    sendBtn.disabled = false;
+    showNotice(errorMsg);
     return;
   }
 
-  // The program has started arriving: reset the stage for the new lesson.
-  if (state.pending) {
-    state.pending.streaming = true;
-    renderPending();
-  }
-  setBreadcrumb(cleanTopic);
-  clearSelection();
-  if (welcomeLayer) welcomeLayer.hidden = true;
-  if (captionPillEl) captionPillEl.hidden = false;
-  questionInput.placeholder = 'Ask out loud or type a follow-up question…';
-
-  state.knownParts = [];
-  state.stepPartsBefore = new Set();
-  state.programSource = '';
-  state.steps = [];
-  state.streamDone = false;
-  state.currentStepIdx = -1;
-  state.stepOffset = 0;
-  state.activeLineK = null;
-  state.pendingLineDue = null;
-  state.paused = false;
-  state.rewoundAt = null;
-  state.stageFeedPausedForRewind = false;
-  state.hasMultiStepLesson = true;
-  state.captionText = '';
-  renderCaption();
-  renderTimeline();
-
-  const { w, h } = computeStageGeometry();
-  sendToStage({ type: 'beginStream', w, h, pace: 'speech', reduceMotion: false });
-  setStatus('Building step 1…', 'building');
+  questionInput.value = '';
+  startLessonStream({ topic: cleanTopic, liveDriven: false });
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -944,8 +1217,7 @@ async function buildTopic(topic, context = '') {
     }
     state.streamDone = true;
     state.isBuilding = false;
-    state.buildAbort = null;
-    updateSendButton();
+    sendBtn.disabled = false;
     renderTimeline();
 
     if (!state.stageFeedPausedForRewind) {
@@ -953,31 +1225,87 @@ async function buildTopic(topic, context = '') {
     }
   } catch (err) {
     if (buildId !== state.buildId) return;
-    // Stopped or cut off part way: keep the steps that arrived and let the stage finish them.
     state.isBuilding = false;
     state.streamDone = true;
-    state.buildAbort = null;
-    updateSendButton();
-    renderTimeline();
-    if (!state.stageFeedPausedForRewind) {
-      sendToStage({ type: 'feed', code: state.programSource, done: true });
-    }
+    sendBtn.disabled = false;
     if (err?.name !== 'AbortError') {
-      showNotice('The model stream was interrupted.', {
-        label: 'Try again',
-        onClick: () => buildTopic(cleanTopic, context),
-      });
+      showNotice('The model stream was interrupted. Please try again.');
     }
   }
 }
 
-// Public hook so Phase 3/4 Live captions & tools can drive and inspect the stage cleanly.
+// ------------------------------------------------------------------ Hold-to-Talk (Space / Mic)
+
+function interruptNarration() {
+  audioPlayer.flush();
+  clearLiveStepTimers();
+  if (live.narratingStep) {
+    const k = live.narratingStep.k;
+    live.narratingStep = null;
+    if (state.activeLineK === k) {
+      state.activeLineK = null;
+      sendToStage({ type: 'lineEnded', k });
+    }
+  }
+  // The stage requests each line once. A delayed interruption can arrive
+  // after the next line is already queued.
+  live.transcriptBuf = '';
+  renderTimeline();
+}
+
+async function startTalking() {
+  if (live.holding) return;
+  const hold = { started: false };
+  live.holding = hold;
+  showNotice('');
+  talkBtn.classList.add('is-listening');
+  talkLabel.textContent = 'Connecting…';
+
+  try {
+    audioPlayer.unlock();
+    await Promise.all([ensureLiveConnected(), mic.prepare()]);
+    if (live.holding !== hold) return;
+    if (!sendLive({ type: 'activityStart' })) throw new Error('Voice tutor disconnected.');
+    hold.started = true;
+    interruptNarration();
+    talkLabel.textContent = 'Listening…';
+    mic.start();
+  } catch (err) {
+    if (live.holding !== hold) return;
+    stopTalking();
+    mic.destroy();
+    showNotice(err?.message || 'Could not start microphone or voice tutor.');
+  }
+}
+
+function stopTalking() {
+  const hold = live.holding;
+  if (!hold) return;
+  live.holding = null;
+  mic.stop();
+  talkBtn.classList.remove('is-listening');
+  talkLabel.textContent = 'Hold to talk';
+  if (!hold.started) {
+    mic.destroy();
+    maybeDispatchQueuedStep();
+  } else if (live.ready) {
+    live.modelBusy = true;
+    live.transcriptBuf = '';
+    audioPlayer.beginTurn();
+    sendLive({ type: 'activityEnd' });
+  }
+}
+
+// Public hook for inspection & Phase 4 interactions
 window.DiveInsideUI = {
   buildTopic,
   rewindToStep,
   nextStep,
   togglePause,
+  resetToWelcome,
+  closeLiveSession,
   setTutorCaption(text) {
+    if (captionPillEl) captionPillEl.hidden = false;
     state.captionText = String(text || '');
     renderCaption();
     const mentioned = getMentionedPartsInOrder();
@@ -995,6 +1323,8 @@ window.DiveInsideUI = {
       currentStepIdx: state.currentStepIdx,
       paused: state.paused,
       streamDone: state.streamDone,
+      liveReady: live.ready,
+      liveDriven: state.liveDriven,
       knownParts: [...state.knownParts],
       activePart: state.activePart,
       lastFirstStepMs: state.lastFirstStepMs,
@@ -1024,34 +1354,33 @@ window.addEventListener('message', event => {
       showNotice('');
       pointAtPart(msg.text, {
         select: true,
-        hint: 'Clicked on 3D model · voice Q&A connects in Phase 4',
+        hint: live.ready
+          ? 'Clicked on 3D model · asking tutor…'
+          : 'Clicked on 3D model · hold Space to ask or dive inside',
       });
-      return;
-    }
-    // Normally the first lineDue ends the waiting caption. A program with no say() lines never sends one.
-    if (msg.type === 'programRan' && state.pending && state.streamDone && !msg.lines) {
-      if (state.steps.length > 0) {
-        stopPending();
-        state.captionText = state.steps[0].title;
-        renderCaption();
-      } else {
-        failBuild("Gemini's answer had nothing to draw.");
+      if (live.ready) {
+        audioPlayer.unlock();
+        audioPlayer.flush();
+        live.transcriptBuf = '';
+        live.modelBusy = true;
+        audioPlayer.beginTurn();
+        sendLive({
+          type: 'text',
+          text: `learner clicked: ${msg.text} (explain what it is and what it does in plain everyday words)`,
+        });
       }
+      return;
     }
     if (msg.type === 'finished' || msg.type === 'programRan' || msg.type === 'done' || msg.type === 'settled') {
       if (state.rewindStartedAt !== null && (msg.type === 'finished' || msg.type === 'programRan')) {
         state.lastRewindMs = Math.round(performance.now() - state.rewindStartedAt);
         state.rewindStartedAt = null;
       }
-      if (msg.type === 'finished' && state.rewoundAt === null && !state.paused && state.activeLineK === null) {
-        setStatus('Ready', 'ready');
-      }
       sendToHost({ type: 'requestParts' });
       renderTimeline();
       return;
     }
     if (msg.type === 'error' && (msg.text || msg.message)) {
-      setStatus('Stage warning', 'ready');
       showNotice(msg.text || msg.message);
     }
     return;
@@ -1061,25 +1390,14 @@ window.addEventListener('message', event => {
     if (payload.type === 'partsList' && Array.isArray(payload.parts)) {
       const prevSet = new Set(state.knownParts.map(normalize));
       const addedParts = payload.parts.filter(p => !prevSet.has(normalize(p)));
-      const hadParts = state.knownParts.length > 0;
       state.knownParts = payload.parts;
       renderCaption();
 
-      if (payload.parts.length > 0) {
-        if (!state.hasMultiStepLesson) {
-          setStatus('Ready', 'ready');
-          if (!hadParts && !state.activePart) {
-            const mentioned = getMentionedPartsInOrder();
-            if (mentioned.length > 0) {
-              pointAtPart(mentioned[0], { select: false });
-            }
-          }
-        } else if (!state.selectedPart) {
-          const stepNewParts = payload.parts.filter(p => !state.stepPartsBefore.has(normalize(p)));
-          const preferred = pickBestPartForCurrentCaption(addedParts.length > 0 ? addedParts : stepNewParts);
-          if (preferred && (!state.activePart || addedParts.length > 0)) {
-            pointAtPart(preferred, { select: false });
-          }
+      if (payload.parts.length > 0 && state.hasMultiStepLesson && !state.selectedPart) {
+        const stepNewParts = payload.parts.filter(p => !state.stepPartsBefore.has(normalize(p)));
+        const preferred = pickBestPartForCurrentCaption(addedParts.length > 0 ? addedParts : stepNewParts);
+        if (preferred && (!state.activePart || addedParts.length > 0)) {
+          pointAtPart(preferred, { select: false });
         }
       }
       return;
@@ -1118,53 +1436,48 @@ partChipClose.addEventListener('click', clearSelection);
 diveBtn.addEventListener('click', () => {
   const part = state.selectedPart || state.activePart;
   if (!part) return;
-  buildTopic(`What's inside the ${part}?`, `Learner clicked "${part}" on the current 3D model and wants to dive inside one scale down.`);
+  buildTopic(
+    `What's inside the ${part}?`,
+    `Learner clicked "${part}" on the current 3D model and wants to dive inside one scale down.`,
+  );
 });
 
-// Phase 3 connects Gemini Live voice here.
-function startHoldPreview() {
-  talkBtn.classList.add('is-listening');
-  talkLabel.textContent = 'Listening…';
-  setStatus('Listening…', 'listening');
-}
-
-function stopHoldPreview() {
-  if (!talkBtn.classList.contains('is-listening')) return;
-  talkBtn.classList.remove('is-listening');
-  talkLabel.textContent = 'Hold to talk';
-  setStatus('Ready', 'ready');
-  showNotice('Gemini Live voice connects in Phase 3. Type any question below to watch Flash build it step by step.');
-}
-
-talkBtn.addEventListener('pointerdown', startHoldPreview);
-talkBtn.addEventListener('pointerup', stopHoldPreview);
-talkBtn.addEventListener('pointerleave', stopHoldPreview);
+talkBtn.addEventListener('pointerdown', event => {
+  event.preventDefault();
+  startTalking();
+});
+talkBtn.addEventListener('pointerup', stopTalking);
+talkBtn.addEventListener('pointercancel', stopTalking);
+talkBtn.addEventListener('pointerleave', () => {
+  if (live.holding) stopTalking();
+});
 
 window.addEventListener('keydown', event => {
-  if (event.code === 'Space' && document.activeElement !== questionInput) {
+  if (event.code === 'Space' && !event.repeat && document.activeElement !== questionInput) {
     event.preventDefault();
-    startHoldPreview();
+    startTalking();
   }
 });
 
 window.addEventListener('keyup', event => {
-  if (event.code === 'Space' && document.activeElement !== questionInput) {
+  if (event.code === 'Space' && live.holding) {
     event.preventDefault();
-    stopHoldPreview();
+    stopTalking();
   }
 });
+
+window.addEventListener('blur', stopTalking);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopTalking();
+});
+window.addEventListener('pagehide', closeLiveSession);
 
 askForm.addEventListener('submit', event => {
   event.preventDefault();
   const q = questionInput.value.trim();
-  if (!q) {
-    if (state.isBuilding) cancelBuild();
-    return;
-  }
+  if (!q) return;
   buildTopic(q);
 });
-
-questionInput.addEventListener('input', updateSendButton);
 
 window.addEventListener('resize', () => {
   drawPointer();
