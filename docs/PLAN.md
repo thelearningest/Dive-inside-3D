@@ -1,200 +1,244 @@
-# JustBuildLah demo plan
+# JustBuildLah demo plan: Dive inside
 
-- **Date:** 2026-12-05
-- **Status:** agreed with the user on 2026-12-05. Copied from `3D_explainer/docs/hackathon-demo.md` to start this repository.
-- **Event:** [JustBuildLah with Gemini 4](https://justbuildlah-gemini4-507050402994.asia-southeast1.run.app/#schedule). Build 10:45–12:00 and 13:00–15:30 SGT. Submissions close at 16:00.
+- **Date:** 2026-12-05. Revised during the event so each model is built step by step while the tutor explains each step, with the page (not Gemini Live) deciding when each step draws.
+- **Status:** Phase 1 done (`0f37881`). Phases 2 to 6 wait for review before work starts.
+- **Event:** [JustBuildLah with Gemini 4](https://justbuildlah-gemini4-507050402994.asia-southeast1.run.app/#schedule). Build 10:45–12:00 and 13:00–15:30 SGT. Submissions close at 16:00 SGT.
 - **Submission:** a demo video up to 3 minutes, a public GitHub repository under an open-source licence, and a live Cloud Run project.
 
 ## Event rules that shape the build
 
-- **Built from scratch today.** The earlier prototype in `prototype/` informs the build but isn't submitted. New code goes in a new repository.
+- **Built from scratch today.** The earlier prototype in `reference/` informs the build but isn't submitted. New code goes in this repository.
 - **Web app on Cloud Run.** No Mac app, Keychain or global shortcut. Keys stay on the server.
-- **Avoid looking like a generic chatbot or simple image analyser.** The live 3D model and the voice set it apart.
+- **Avoid looking like a generic chatbot or a one-shot 3D generator.** Mesh generators hand back a finished model with nothing to explain, and one-shot 3D widgets already exist. This app builds the model in front of you while a voice tutor explains each part, and then you can click, question and dive into it.
 - **Judged on:** use of Gemini, a hard part we got working and how we checked it, the full flow working on the deployed app, and a wow moment. Relevant special awards: Best use of Gemini Audio and Best use of Gemini 4.
 
-## Pitch
+## Pitch and positioning
 
-"Learning something physical? Ask out loud, and within seconds you get a 3D model you can turn, click and question, with a tutor talking you through it."
+> "Ask how something works and watch it get built in 3D, one part at a time, while a voice tutor explains why each part is there. Click any part to ask about it, or dive inside."
 
-**Wow moment:** a 3D model you can interact with appears within seconds and builds part by part.
+Why step by step beats "make any 3D object on the fly":
+
+- **One idea per step.** A finished model shows 20 parts at once. Each lesson here adds one or two parts per step, and the tutor says why a part is needed as it appears.
+- **A narrow, honest scope.** How physical systems work in biology, chemistry and mechanics. Gemini says what to build and the stage's code works out the geometry. Bond angles in `molecule()` and gear meshing in `mechanism()` are computed, so those are the accuracy claims. `circulation()` is a flat textbook-style diagram and `cell()` is a simplified animal cell, and the tutor says so.
+- **The wow moment.** You ask out loud and the first step starts drawing in about 3 to 4 seconds. Each step draws while the tutor explains it, and a curved pointer joins the spoken part name to that part on screen. Click a part to ask about it or dive inside: body, then cell, then DNA, then molecule.
+
+In the video, describe other tools ("a static 3D model") without naming products.
 
 ## How it works
 
-Gemini Live is the tutor's voice. Gemini Flash builds the model.
+Gemini Live is the tutor's voice. Gemini Flash writes the lesson. The page decides when each step draws.
 
-1. The learner holds to talk. Gemini Live hears "show me methane" and calls one tool, `build_model`.
-2. A separate Gemini Flash call streams short drawing statements that call OpenClicky's helpers, such as `molecule(...)`, `mechanism(...)` or `figure(...)` with its parts. The statements run in the stage's no-network worker. The helpers are plain code: Gemini says what to build, and the code works out the geometry. Each part appears as its statement arrives. See [What to bring from the prototype](#what-to-bring-from-the-prototype).
-3. Live starts talking right away. When the build finishes, Live gets back the list of parts and walks through them.
-4. Clicking a part sends "learner clicked: <part>" into the Live session. Live answers aloud in a short reply, and the part lights up.
-5. Typed questions are the backup for a loud room or a misheard mic.
+Nothing in the pipeline knows about any topic. Flash writes the steps for whatever the learner asks, and the page and stage only ever see `step()`, `say()` and drawing statements. The topics under [Demo content](#demo-content) are rehearsed examples with saved backups, not special cases in code.
 
-Why the jobs are split: in the prototype, Gemini Live handled short spoken answers well but failed when it had to speak at length while calling drawing tools. Flash focuses on an accurate model, and Live only talks and calls one simple tool. The `molecule()` helper fixes the misaligned bonds seen in the prototype's methane model, because the code sets bond angles, not the model.
+Why the jobs are split this way: in the prototype, Live handled short spoken answers well but failed when it had to speak at length while calling drawing tools. So Live calls a tool only to start a build, never in the middle of narration.
 
-Narration won't line up with each part as it appears. It starts general and gets specific once the build finishes.
+1. **Ask.** The learner holds to talk ("Show me how blood moves through my body", "How do gears trade speed for torque?") or types. Live replies at once and calls one `NON_BLOCKING` tool, `build_model(topic, context)`.
+2. **Flash writes one program in 3 to 5 steps.** `gemini-3.8-flash` with thinking `LOW` streams a program in the stage's own drawing language. Each step starts with `step(n)` and a short title comment, then one `say()` line, then the statements that draw that step:
 
-## Interaction
+   ```js
+   step(1); // The pump
+   say('The heart is a pump with four chambers, two on each side.');
+   const c = circulation(80, 40, 1120, 720, { labels: false });
+   c.part('lungs').hide(); c.part('vena cava').hide(); c.part('aorta').hide(); // ...every vessel and both bloods
+   c.label('left ventricle', 'left ventricle');
+   step(2); // Return trip
+   say('Used blood comes back from the body and the right side pumps it to the lungs.');
+   c.part('vena cava').show(); c.part('pulmonary artery').show(); c.part('oxygen-poor blood').show();
+   ```
 
-- Drag to rotate, scroll to zoom.
-- Click a part to get a short spoken answer while that part lights up.
-- Click a part and ask "what's inside?" or "what's it made of?" to build the next level down. Live calls `build_model` with the clicked part as context.
+   - Why a program and not JSON beats: the stage runs each statement as soon as it is complete, so step 1 starts drawing before Flash has finished writing it, and nobody has to escape JavaScript inside JSON strings. The worker keeps top-level declarations, so `c` carries from step to step.
+   - Flash uses OpenClicky's helpers (`circulation`, `cell`, `dna`, `molecule`, `mechanism`, `mitosis`, `figure`) and the step controls already in `stage-worker.js`: `.part(name).hide()`, `.show()` and `.change({ opacity, color })`; `{ labels: false }` followed by `.label()` and `.point()` as parts come in; `f.view({ tilt, turn, zoom })` and `f.tempo(k)` for the camera and slow motion.
+   - `prompts/builder.md` holds rules that apply to any topic:
+     - Add one or two new parts per step, and say why each is needed.
+     - Build with labels off and label each part in the step that reveals it.
+     - Anything that travels along a path (blood, current, a belt, a moving ball) appears only in the step where everything it travels through is showing.
+     - Use a helper when one fits. Otherwise build from `figure()` shapes.
+     - The quirks for each helper (see the table under Demo content) go in the prompt next to that helper.
+   - The server streams the program text to the page. The page feeds it to the stage and also splits it at each `step()`, keeping the pieces for the timeline and rewind. The `build_model` response tells Live each step's title and line.
+3. **The page keeps voice and drawing in sync.** The page starts the stage with `{type: 'beginStream', w, h, pace: 'speech'}`. In speech pace the stage asks for each line with `lineDue {k, text}`, only once the line before has ended, and spreads that step's drawing over the time the line is spoken. On each `lineDue`:
+   - The page sends Live a short text turn: "Step k. Say this in your own words, in one or two sentences: <text>". If Live is still talking, the page waits for its `turnComplete` first.
+   - The first audio chunk of Live's reply sends `lineStarted {k}` to the stage. Live's `turnComplete` sends `lineEnded {k}`.
+   - The pointer moves to the part the step names and the timeline lights step k.
+
+   Live calls no tools while narrating. Next skips ahead and Pause holds the next line.
+4. **Rewind.** Clicking an earlier step k sends `clear`, then feeds steps 1 to k again with their `say()` lines removed and `reduceMotion: true`, so they appear at once and silently. Next carries on from step k + 1 with `continueStream`, which keeps the drawing and its names.
+5. **Click, checkpoint and dive inside.**
+   - Clicking a part sends `figurePart` ("learner clicked: <part>") into Live. Live gives a short spoken answer while the pointer locks onto that part.
+   - After the last step, Live asks one click question per lesson, such as "Click the chamber that pushes oxygen-rich blood out to your whole body." The learner turns the model and clicks a part, and Live confirms or nudges.
+   - Clicking a part and asking "What's inside?" (or pressing Dive inside) calls `build_model` with the clicked part as context, which starts a new 3 to 5 step program one scale down.
+6. **Fallback if Live isn't working by 14:00.** The same loop with Gemini TTS (`gemini-3.8-flash-tts`, `v1beta`) as the voice. On `lineDue k` the server reads that step's `say()` text aloud. Playback start sends `lineStarted` and playback end sends `lineEnded`. Clicks get a short Flash answer read by TTS, and questions are typed. The step-by-step sync is unchanged because the page was driving it all along.
+
+## Interaction and UI
+
+- **3D stage.** Drag to rotate, scroll to zoom, hover to see part names, click to select a part.
+- **Build timeline.** Small step chips above the caption pill, labelled from each step's title comment (`1 The pump` · `2 Return trip` · `3 Oxygen pickup`). They show progress, and clicking one rewinds to it. Next and Pause sit at the end.
+- **Curved pointer (built in Phase 1).** A curved SVG line from the part name in the caption to that part's live screen position, following it as the model turns.
+- **Voice with typed backup.** Hold to talk (`Space` or the mic button), release to send, hold again to interrupt. Typed input stays available for a loud room or misheard speech, and keeps the draft text on error.
+- **Part card.** Clicking a part opens a small card with a Dive inside button.
 
 ## Speed targets
 
 | Moment | Target |
-|---|---|
+| :--- | :--- |
 | Live's first words | About 2 s |
-| First part visible | About 3 s |
-| Full model built | About 10 s |
+| Step 1 starts drawing | About 3–4 s |
+| Whole program written | About 6–10 s |
+| Next step | Starts as the tutor starts its line. No model call in between. |
+| Rewind to an earlier step | Under 0.5 s (check in Phase 2) |
 
 ## Demo content
 
-**Main flow: "Dive inside"** (chosen 2026-12-05). Zoom from the body down to a molecule by voice and clicks.
+### Main flow: Dive inside
 
-1. "Show me how blood moves through my body." `circulation()` builds the heart, lungs and body with blood flowing.
-2. Click the left ventricle: "What's it made of?" `cell()` builds a cut-open cell. The voice says it's a simplified animal cell, not a true heart muscle cell.
-3. Click the nucleus: "What's inside?" `dna()` builds a short piece of DNA, then `d.unzip()` shows how it copies.
-4. Click a base: "What is that?" `molecule()` builds that base from its SMILES.
+Body, then cell, then DNA, then molecule, each built step by step.
 
-- **Second subject:** a working gear pair with `mechanism()`, to show it isn't only biology.
-- **Stretch:** the seasons, with a new `sky()` helper.
-- **Facts to check:** the gear pair has sources in [prototype-decisions.md](../reference/docs/prototype-decisions.md#3d-phase-sources). Biology sources still need gathering, for example OpenStax Biology 2e and Anatomy and Physiology 2e. Check the circulation route, organelle roles, base pairing and each base's structure.
+1. **"Show me how blood moves through my body."** (`circulation()`)
+   - This is the builder's general "things that travel come last" rule applied to circulation. Blood cells in `circulation()` run the whole loop on one path, so a colour of blood can only show once every vessel it travels through is showing, or cells float through empty space. Both bloods are named parts (`oxygen-poor blood`, `oxygen-rich blood`), so they can be hidden and shown like the vessels.
+   - *Step 1, the pump.* Body and the four chambers with the septum. No vessels, no blood.
+   - *Step 2, return trip.* Show the vena cava, body capillaries, pulmonary artery, lungs, lung capillaries and the oxygen-poor blood. Blue cells come back from the body, go through the right heart to the lungs, and fade out in the lungs.
+   - *Step 3, high-pressure pump.* Show the pulmonary veins, aorta and the oxygen-rich blood. The full loop runs and blood turns from blue to red in the lungs.
+   - *Checkpoint.* "Click the chamber that pushes oxygen-rich blood out to your whole body." The learner clicks `left ventricle`, the tutor confirms, and the learner asks "What's inside?"
+2. **Inside the left ventricle** (`cell()`)
+   - *Step 1, cut-open shell.* Membrane and cytoplasm. The tutor says this is a simplified animal cell, not a real striated heart muscle cell.
+   - *Step 2, control.* `nucleus` and `nucleolus`.
+   - *Step 3, power.* `mitochondria` (why heart cells pack so many) and the rest of the organelles.
+   - The learner clicks `nucleus` and asks "What's inside?"
+3. **Inside the nucleus** (`dna()`)
+   - *Step 1, a short piece.* An 8-base double helix, kept short so it doesn't clutter.
+   - *Step 2, unzip.* `d.unzip()` separates the two strands to show the bases.
+   - *Step 3, copy.* `d.copy()` pairs complementary bases (A–T, G–C) into new strands.
+   - The learner clicks a base and asks "What is that?"
+4. **Inside a base** (`molecule()`)
+   - *Step 1, structure.* `molecule()` builds the base from a verified SMILES string with VSEPR bond angles.
+   - *Step 2, the bonding edge.* `m.label(...)` and `m.view(...)` turn to the nitrogen and oxygen atoms that form hydrogen bonds across the helix.
 
-### How the helpers looked (checked 2026-12-05 in the prototype card)
+### Second subject: a gear pair (`mechanism()`)
 
-| Helper | Result | Watch out for |
-|---|---|---|
-| `circulation()` | Lungs, four chambers and the body loop, with blood moving and changing from blue to red. It labels all 10 parts itself. | Labels vanish on a dark background, so put a light page behind the card. Labelling a part again makes a duplicate. |
-| `cell()` | Builds organelle by organelle over about 8 s, cut open, then labels its parts | Turning it too far shows the closed back |
-| `dna()` | `d.unzip()` is clean and pairs bases correctly | The twisted helix looks cluttered at 12–16 bases. Use a short sequence or the ladder form. |
-| `mitosis()` | Plays phase by phase with labels | The spindle fibres cross messily |
-| Clicking | Clicking the cell sent `figurePart` with "nucleolus". Drag to rotate works. | |
+- *Step 1, the problem.* One small driver gear spinning fast: high speed, little turning force.
+- *Step 2, the fix.* A larger meshing gear with 3× the teeth turns 3× slower with 3× the torque.
+- *Step 3, close look.* The program itself calls `f.tempo(0.35)` and `f.view(...)` to slow the gears and zoom in on the teeth meshing and turning in opposite directions.
+
+### Stretch (only if ahead at 14:25): Earth's seasons (`figure()`)
+
+- Built from plain shapes (`f.sphere`, `f.cyl`, `part.spin`, `part.orbit`) in 3 steps: the Sun, Earth spinning, then the 23.44° axial tilt and the orbit. It shows the step-by-step builder working without a dedicated helper.
+
+### Facts to check before recording
+
+- Gear ratio and rotation direction: sources already in [prototype-decisions.md](../reference/docs/prototype-decisions.md#3d-phase-sources), along with the 23.44° tilt.
+- Biology, against OpenStax *Biology 2e* and *Anatomy and Physiology 2e*: the order of chambers and vessels, the simplified-cell disclaimer, A–T and G–C pairing, and each base's SMILES string.
+
+### Helper quirks already verified (2026-12-05)
+
+| Helper | Behaviour | Watch out for |
+| :--- | :--- | :--- |
+| `circulation()` | Lungs, four chambers, body loop, blood shifting blue to red. Supports `{ labels: false }`, `.part(name).hide()/.show()`, `.label()`, `.point()`. | Light background behind the stage or 3D labels vanish. Don't label again unless `labels: false`. Blood cells follow the full loop, so show each blood only with all its vessels. |
+| `cell()` | Cut-open animal, plant or bacterial cell. Supports `{ show: [...] }` or `.part(name).hide()/.show()`, `.label()`, `.point()`. | Turning too far shows the closed back. |
+| `dna()` | `d.unzip()`, `d.copy()`, `d.transcribe()` animate cleanly. | Keep the sequence to 6–10 bases or the helix looks cluttered. |
+| `mechanism()` | Meshing gears, pulleys, belts, racks and pistons computed in code. | Check gear centre spacing and labels. `f.tempo(...)` slows it for explanation. |
+| `molecule()` | VSEPR geometry from `{ name }` or `{ smiles }`, plus `m.label()` and `m.view()`. | Pass a verified SMILES string for bases without a preset. |
+| `mitosis()` | Phase by phase with `m.next()` or `m.to('anaphase')`. | Spindle fibres cross messily. Keep it out of the main demo. |
+
+Still to check in Phase 2: whether a part hidden in the same step it was built flashes on screen first.
 
 ## Video outline (3 minutes)
 
 | Time | On screen |
-|---|---|
-| 0:00–0:10 | The pitch line, with a finished model already turning |
-| 0:10–1:30 | Dive inside: body and heart, click into a cell, click into DNA and unzip it, click a base to get its molecule |
-| 1:30–2:00 | A gear pair, to show it works beyond biology |
-| 2:00–2:40 | How it works: Live as the voice, Flash as the builder, code-built geometry from the helpers, and how answers were checked against sources |
-| 2:40–3:00 | Close: what a learner can now do that they couldn't before |
+| :--- | :--- |
+| 0:00–0:15 | The hook. A static 3D model shows everything at once. Dive inside builds how a system works, one part at a time, while a voice tutor explains why each part is there. |
+| 0:15–1:35 | Main flow. Ask about blood flow, watch the 3 steps draw with the voice and pointer, answer the checkpoint by clicking `left ventricle`, dive into the cell (organelle by organelle), into DNA (`unzip`, `copy`), then click a base for its molecule. Rewind one step on the timeline to show it. |
+| 1:35–2:05 | Beyond biology. Ask how gears trade speed for torque: the small fast gear, the large gear meshing in, then the slow-motion close-up. |
+| 2:05–2:40 | How it works and how we checked it. Live is the voice and only starts builds, Flash writes the step program, the page syncs each step to speech, the worker runs model code with no network, and geometry is computed (the prototype's misaligned methane next to the VSEPR version). OpenStax fact checks. |
+| 2:40–3:00 | Close. Learning a physical system by watching it get built and asking about any part. |
 
 ## Live demo safety
 
-- Use rehearsed questions.
-- Keep a saved copy of the main model in case Gemini returns a 503 on stage.
-- Take an audience suggestion only if things are going well.
+- Use rehearsed prompts for the recording and the live stage.
+- Keep saved step programs (circulation, cell, DNA, base molecule, gear pair) to feed the stage if Gemini returns `503` on stage.
+- Take an audience suggestion only if the core demo finishes smoothly.
 
-## Build order
+## Build order and phase checklist
 
-| Time | Phase | Done when |
-|---|---|---|
-| 10:45–11:15 | **Phase 1 (Done):** Server with the worker security headers, Studio Canvas page with caption-to-part pointer, and the copied stage running one sample `circulation()` statement. Ready for Cloud Run deploy. | The live URL shows a model you can rotate (verified locally; Cloud Run deploy commands ready) |
-| 11:15–12:00 | Flash builder streams helper statements into the stage | A typed "methane" builds part by part on Cloud Run |
-| 13:00–13:45 | Live voice: hold to talk, the `build_model` tool, narration. The key stays on the server through a short-lived token or a proxy. | A spoken question gets a model and narration |
-| 13:45–14:20 | Click a part, Live answers aloud and the part lights up. "What's inside?" builds the next level. Typed backup. | The full Dive inside flow works on the live URL |
-| 14:20–14:45 | Rehearse, check facts against sources, save the backup models | Dive inside and the gear pair run cleanly 3 times in a row |
-| 14:45–15:30 | Record the video, write the README and licence, final deploy | All three submission items are ready before 15:30 |
+- [x] **Phase 1 (10:45–11:15). App shell, CSP sandbox and vendored stage.** Done in `0f37881`.
+  - Node server (`server.mjs`) with per-target CSP headers (`PAGE_CSP`, `CARD_CSP`, `WORKER_CSP`), `/healthz`, and `GEMINI_API_KEY` from the environment.
+  - Studio Canvas UI (`index.html`, `app.css`, `app.js`), `card.html`, `stage-host.js`, light background, curved pointer, vendored OpenClicky stage (`public/draw-stage/` with `LICENSE` and `NOTICE.md`).
+  - `package.json`, `Dockerfile`, `LICENSE`, `README.md`.
+  - Still to do: deploy to Cloud Run once credits are claimed.
+
+- [ ] **Phase 2 (11:15–12:00). Flash step builder and timeline.**
+  - Add `@google/genai` and `core/flash-builder.mjs` (`gemini-3.8-flash`, thinking `LOW`) with `prompts/builder.md`: write 3 to 5 steps as `step(n); // title`, one `say()` line, then that step's statements, revealing parts with `hide()`/`show()`, `labels: false` plus `label()`, `view()`, `tempo()`, `unzip()`, `copy()`.
+  - Add `POST /api/build`, streaming the program as plain text.
+  - In `public/app.js` and `app.css`: feed the stream to the stage, split it at each `step()`, show the timeline chips, Next, Pause and rewind, and move the pointer to each step's part. Until Live exists, typed questions play with `pace: 'estimate'`.
+  - **Acceptance check:** typing "how blood moves through my body", "how gears trade speed for torque" or "methane" starts step 1 drawing in about 3–4 s, steps forward and back cleanly with the pointer and captions, and works on Cloud Run. One topic nobody rehearsed and that has no helper of its own, such as "how a lever lifts a heavy rock", also builds in clean steps from `figure()` shapes.
+
+- [ ] **Phase 3 (13:00–13:45). Gemini Live tutor, synced by the page.**
+  - Add a server-side WebSocket relay in `server.mjs` and `core/gemini-live.mjs` (`gemini-4-live`, `v1beta`), and browser mic capture and playback (`public/live-audio.js`). `GEMINI_API_KEY` stays on the server.
+  - One Live tool: `build_model(topic, context)`, `NON_BLOCKING`. It runs the Flash builder, starts feeding the stage and returns each step's title and line.
+  - Switch the stage to `pace: 'speech'`. On each `lineDue`, send Live a text turn for that step. Map Live's first audio chunk to `lineStarted` and `turnComplete` to `lineEnded`.
+  - Add server-side guardrails: a daily dollar cap from token usage, a 3-minute Live session limit, a concurrency cap and a per-IP rate limit. Never log learner words or audio.
+  - **Acceptance check:** a spoken question starts step 1 drawing in about 3–4 s, Live narrates each step while it draws with no tool calls mid-narration, and holding to talk interrupts cleanly.
+
+- [ ] **Phase 4 (13:45–14:25). Clicks, checkpoint and dive inside.**
+  - Send part clicks (`figurePart`) into the Live session for a short spoken answer with the pointer on that part. Add one click checkpoint per lesson after the last step.
+  - Wire Dive inside (the button, or saying "What's inside?" with the selected part) across circulation, cell, DNA and molecule.
+  - Keep typed input working end to end. Wire the TTS fallback only if Live is unstable at 14:00.
+  - **Acceptance check:** the full Dive inside flow (4 scales, step by step at each) and the gear pair work end to end on the deployed Cloud Run URL.
+
+- [ ] **Phase 5 (14:25–14:50). Fact checks, backups and rehearsal.**
+  - Check the circulation route, organelle descriptions, base pairing, base SMILES and the gear ratio against OpenStax and other trusted sources. Log sources in `docs/SOURCES.md` or the README.
+  - Save checked step programs as `503` backups (`public/backups/` or on the server).
+  - Rehearse Dive inside and the gear pair 3 times in a row on Cloud Run. Record real latency and token costs.
+  - **Acceptance check:** 3 clean runs in a row on Cloud Run, with accuracy notes ready for the video.
+
+- [ ] **Phase 6 (14:50–15:35). Demo video, final docs and submission.**
+  - Record the demo video, 3 minutes at most, following the outline above.
+  - Finish `README.md` (architecture summary, sandbox isolation, local and Cloud Run instructions, licences and notices). Check that no secrets or `reference/` files are committed. Final Cloud Run deploy and smoke test.
+  - **Acceptance check:** public GitHub repository, live Cloud Run URL and the video ready by 15:35 SGT, 25 minutes before the 16:00 close.
 
 ## Fallbacks and stretch goals
 
-- **If Live isn't working by 14:00:** Flash writes the narration lines and Gemini TTS reads them aloud. It's slower, but voice stays in the core.
-- **Stretch, only if ahead at 14:20:** the seasons with a new `sky()` helper. Animation already comes with `circulation()`, `dna()`, `mitosis()` and `mechanism()`.
-- **Out of scope:** screenshot input.
+- **If Live isn't working cleanly by 14:00:** switch the voice to Gemini TTS (`gemini-3.8-flash-tts`, `v1beta`), reading each step's `say()` line as the stage asks for it. Conversation is slower, but the voice and the step-by-step drawing stay in sync.
+- **Stretch (only if ahead at 14:25):** changing the current model by voice ("hide the lungs", "slow it down"). That means a second Live tool, `modify_model(instruction)`, and a short Flash follow-up starting with `keep()`, sent with `continueStream`.
+- **Stretch (only if ahead at 14:25):** Earth's 23.44° tilt and the seasons, step by step with `figure()`.
+- **Out of scope:** screenshot input, photorealistic meshes, user accounts.
 
 ## Budget
 
-$50 of Google Cloud credits. These are estimates using the paid prices recorded in `prototype/core/cost.mjs` (checked 2026-12-04, per 1M tokens) and roughly 32 tokens per second of audio. Replace them with measured token counts after the first real runs.
+$50 of Google Cloud credits. Estimates use the paid rates recorded in `reference/docs/` (per 1M tokens) and about 32 audio tokens a second. Replace them with measured counts after the Phase 2 and 3 test runs.
 
 | Model | Input | Output |
-|---|---|---|
+| :--- | :--- | :--- |
 | `gemini-4-live` | text $0.75, audio $3, image $1 | text $4.50, audio $12 |
 | `gemini-3.8-flash` | $0.75 | $3.75 |
 | `gemini-3.8-flash-tts` (fallback only) | $0.50 | $9 |
 
-**One full demo run**, meaning a spoken question, a build, narration and two part clicks:
+**One full demo run** (spoken question, a 3 to 5 step Flash build, Live narrating each step, 2 part clicks):
 
 | Piece | Estimate |
-|---|---|
-| Live: about 10 s of speech in, about 60 s of speech out, and context billed again each turn | $0.03–0.08 |
-| Flash build: about 4k prompt tokens, 1–2.5k output tokens including thinking | about $0.01–0.02 |
+| :--- | :--- |
+| Live (about 10 s of speech in, 60 s out, one text turn per step) | $0.03–0.08 |
+| Flash step program (about 4k in, 1.5–2.5k out including thinking) | $0.01–0.02 |
 | **Total per run** | **about $0.05–0.10** |
 
-The prototype measured $0.009–0.09 per Live run, which fits.
+**Day plan:** building and testing (about 150 runs, $8–15), rehearsal (about 30 runs, $2–3), judges and the public URL (about 100 capped runs, $5–10), and Cloud Run (1 warm instance 14:00–18:30, $1–2). About $16–30 in all, leaving $20 or more in reserve.
 
-**Day plan**
+**Controls:**
 
-| Use | Runs | Estimate |
-|---|---|---|
-| Building and testing | about 150 | $8–15 |
-| Rehearsal | about 30 | $2–3 |
-| Judges, live demo and anyone else with the URL | about 100, capped | $5–10 |
-| Cloud Run with one warm instance from 14:00 to 18:30, plus builds | | about $1–2 |
-| **Planned total** | | **about $16–30** |
-| Reserve | | $20 or more |
+- Put the Gemini API key's project on the credited billing account. The paid tier avoids free-tier `503`s.
+- Cloud Billing budget alerts at $10, $25 and $40.
+- Hard server-side caps: a daily dollar limit from usage metadata, a 3-minute Live session limit, a concurrent session cap and a per-IP rate limit. Log token counts and timings only, never learner words or audio.
 
-**Controls**
-- When claiming credits at 10:35, put the Gemini API key's project on the billing account that holds the credits, and check the credits cover Gemini API usage. The free tier is what gave us 503s, so use the paid tier on demo day.
-- Set Cloud Billing budget alerts at $10, $25 and $40. Alerts don't stop spending.
-- The server enforces a hard cap: it counts tokens from each response's usage report and refuses new sessions past a daily dollar limit. It also limits each Live session to about 3 minutes, limits sessions at once, and limits each visitor's rate, because the Cloud Run URL is public.
-- Log token counts per request (never the learner's words) and check the Billing report at lunch.
+## What to reuse and what to rewrite (from `reference/`)
 
-**OpenAI as a backup:** not recommended for the deployed app. The event requires building with Gemini, and judges score use of Gemini. On these numbers, $50 covers roughly 500 runs. If spending gets close to the limit, cut testing runs and tighten the cap first.
+- **Vendored library (already in `public/draw-stage/`):** OpenClicky's drawing stage (MIT) and three.js r172 (MIT), with `LICENSE` and `NOTICE.md`. Confirm with a mentor that this counts as a library.
+- **Rewrite today, using `reference/` as a guide:**
+  - `reference/code/gemini-writer.mjs` becomes `core/flash-builder.mjs`, writing step programs.
+  - `reference/code/gemini-live.mjs` becomes `core/gemini-live.mjs` (`v1beta`, `NON_BLOCKING` `build_model`, per-step text turns, `interactionStatus: IDLE`, flushing audio on `interrupted`, `toolCallCancellation`, `goAway`).
+  - `reference/code/live-audio.js` becomes `public/live-audio.js` (24 kHz PCM playback and mic capture).
+  - `reference/code/gemini-tts.mjs`, only if Live slips past 14:00.
+  - `reference/prompts/explain.md` and `explain-live.md` become `prompts/builder.md` (step program rules and OpenClicky helpers) and `prompts/tutor-live.md` (teaching voice, one or two sentences per step, wait for each step's turn, one click checkpoint, honest about simplifications).
+- **Leave behind:** `keychain.mjs`, `cost.mjs`, the sandbox canary page, `voice-test.*`, 2D card styles, `run_example`.
 
-## What to bring from the prototype
+## Open questions to check at the event
 
-Reviewed on 2026-12-05. Paths below are from the old project root, `/Users/nguyenminhtriet/Documents/3D_explainer/`. Local copies of the reference docs, prompts and code files are in `reference/` (git-ignored, never committed): `reference/docs/`, `reference/prompts/` and `reference/code/`. Copy the OpenClicky stage from the original path `/Users/nguyenminhtriet/Documents/3D_explainer/prototype/public/draw-stage/`. Our own pre-event code is rewritten today using these files as references. Only the third-party MIT library is copied, if a mentor agrees.
-
-### Use OpenClicky's helpers (approved on 2026-12-05)
-
-OpenClicky's stage already does most of the 3D work. Instead of Flash writing JSON for a renderer we write ourselves, Flash writes short drawing statements that call the stage's high-level helpers. The helpers are plain code with no AI inside:
-
-- `molecule(x, y, w, h, {name} | {atoms, bonds})` builds a ball-and-stick model with its shape worked out from chemistry (VSEPR). Bond angles come from the helper, not the model. This is the fix for the misaligned methane bonds, which came from the model placing raw cylinders by hand.
-- `mechanism(x, y, w, h, {parts, speed})` builds working gears, pulleys and belts that mesh and turn at the right speeds. This covers the gear-pair reserve, with animation included.
-- `figure(...)` with `f.sphere`, `f.cyl`, `f.box`, `f.torus` and more, plus `part.label`, `part.spin` and `part.orbit`, for anything else, such as Earth, its axis and the sun.
-- Built in already: drag to rotate, wheel to zoom, a part lights up under the pointer, and clicking sends the part's name to the page as a `figurePart` message.
-
-The cost: AI-written statements run in the stage's worker, so the worker's no-network security header has to come along (see `server.mjs` below). The 2026-12-04 lesson stands: the header is what makes the sandbox safe.
-
-### Copy as a library (ask a mentor first)
-
-| Path | What it gives us |
-|---|---|
-| `prototype/public/draw-stage/` | OpenClicky's stage (MIT) with three.js r172 (MIT): `stage.js`, `stage-worker.js` (helpers above), `figure3d.js` (3D rendering, labels, motions, hover, click), `stage-pen.js`, `stage-sound.js`, `stage.css`, `vendor/three/`. Keep `LICENSE` and `NOTICE.md`. |
-
-### Rewrite today, using these as references
-
-| Path | What to take from it |
-|---|---|
-| `prototype/core/gemini-live.mjs` | Opening a Live session with the `@google/genai` 3.6.1 SDK on a `v1beta` client, tool declarations, sending all replies to one tool-call message together, the settle timer before an answer counts as done, `outputAudioTranscription` for captions, voice choice. New today: one `build_model` tool instead of `draw` and `run_example`, and microphone input (the prototype only sent text and a screenshot). |
-| `docs/voice-rematch-plan.md`, phase V2 | Not built, but researched. `BLOCKING` tools only work at `MINIMAL` thinking. Make `build_model` `NON_BLOCKING` so Live keeps talking while Flash builds. Finish on `interactionStatus: IDLE`. Handle `interrupted` by flushing audio, plus `toolCallCancellation` and `goAway`. |
-| `prototype/public/live-audio.js` | Plays Live's 24 kHz PCM audio back to back, unlocks audio on the first click, reports gaps and resets on interrupt. Small enough to rewrite in minutes. |
-| `prototype/core/gemini-writer.mjs` | Streaming Flash with `generateContentStream`. `gemini-3.8-flash` rejects `MINIMAL`, so `LOW` is the fastest setting. |
-| `prototype/core/gemini-tts.mjs` | The Option A fallback: one sentence to streamed 24 kHz audio, with Gemini TTS on `v1beta`. |
-| `prototype/public/stage-host.js` | Pretends to be the WebView2 host so the copied stage runs unedited in a browser. This is how `figurePart` clicks reach the page. |
-| `prototype/public/card.html` | The markup the stage expects (`#board`, `#stage`, `#figures`, `#labels3d`) and the script load order. |
-| `prototype/server.mjs` | Security headers for the page, card and worker (`WORKER_CSP`: eval only, no network), the 20-second `WRITER_WAIT` limit, NDJSON streaming, body size limits, and logs that hold no learner words. Drop the `127.0.0.1`-only host check and the Keychain. On Cloud Run the key comes from an environment variable or Secret Manager. |
-| `prototype/prompts/explain-live.md` | The teaching voice rules, quick-answer length and the named colours. Split into two prompts: the tutor for Live and the builder for Flash. The builder prompt should point to the helpers above. |
-| `prototype/prompts/explain.md` | How the A1 writer streamed statements line by line for the worker. |
-
-### Decisions and knowledge to carry over
-
-| Path | What it settles |
-|---|---|
-| `CONTEXT.md` | Terms: quick answer, teaching voice, 3D exploration, part |
-| `PRD.md` | Rules that make the pitch credible: written live and never premade, the smallest example, accuracy first, saying when it simplifies. Speed targets. |
-| `docs/prototype-decisions.md`, Lessons | Gemini Live and TTS only work on `v1beta`. A model can skip a tool the prompt makes compulsory. The worker's security header is the real sandbox. |
-| `docs/prototype-decisions.md`, 3D phase sources | Trusted sources to check methane, the seasons and gears for the video's "how we checked it" section. Includes the 23.44° tilt, measured from the perpendicular, and the gear-slide discrepancy. |
-| `docs/prototype-decisions.md`, methane review and voice test 2c | What went wrong before: misaligned bonds, a too-broad 90° claim, Live sending drawings without speaking, first sound at 3–22 s, and 503s under load |
-| `/Users/nguyenminhtriet/Documents/ChatGPT/Dictation tool/` (Philos) | Interaction rules: hold to talk, release to send, hold again to interrupt, captions show only the AI's words, errors appear inline and keep the draft |
-| `docs/3d-phase/methane-a1.png` | The earlier methane result, for a before-and-after in the video |
-
-### Leave behind
-
-`prototype/core/keychain.mjs`, `prototype/core/cost.mjs`, the sandbox canary and check page, `prototype/public/voice-test.*`, the 2D style work (`card-style.*`, `public/design/`) and `run_example`. The helpers compute 3D geometry and gear speeds themselves.
-
-## Open questions
-
-- Whether a third-party MIT library or copied code counts as "from scratch". Ask a mentor if we reuse anything beyond normal libraries such as three.js.
-- Which track the project is submitted to.
-- Whether a Gemini 4 model other than `gemini-4-live` is available today, which would matter for Best use of Gemini 4.
+- Confirm with a mentor that vendoring OpenClicky's MIT drawing stage counts as a third-party library alongside three.js.
+- Confirm the submission track and whether any Gemini 4 model besides Live is available today, for Best use of Gemini 4.
