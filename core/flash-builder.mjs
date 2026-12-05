@@ -109,7 +109,37 @@ export function formatUserPrompt({ topic, context }) {
   return `Topic: ${cleanTopic}`;
 }
 
+function isTransientFlashError(err) {
+  const status = Number(err?.status || err?.statusCode || 0);
+  const message = String(err?.message || '');
+  return (
+    status === 503 ||
+    status === 500 ||
+    status === 429 ||
+    /503|429|unavailable|overloaded|resource_exhausted|internal/i.test(message)
+  );
+}
+
+function delayWithAbort(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason || new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason || new DOMException('Aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 // Streams { type: 'text', text } chunks, ending with a single { type: 'usage', ... } record.
+// Automatically retries once on transient 503/500/429 before the first chunk is emitted.
 export async function* buildStepProgram({
   ai,
   topic,
@@ -118,39 +148,54 @@ export async function* buildStepProgram({
   model = BUILDER_MODEL,
   thinkingLevel = DEFAULT_THINKING_LEVEL,
   instructions,
+  maxRetries = 1,
 }) {
   const systemInstruction = instructions || (await loadBuilderPrompt());
   const started = performance.now();
   let firstChunkMs = null;
   let usage = null;
+  let yieldedAny = false;
 
-  const stream = await ai.models.generateContentStream({
-    model,
-    contents: [{ role: 'user', parts: [{ text: formatUserPrompt({ topic, context }) }] }],
-    config: {
-      systemInstruction,
-      thinkingConfig: { thinkingLevel },
-      abortSignal: signal,
-    },
-  });
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const stream = await ai.models.generateContentStream({
+        model,
+        contents: [{ role: 'user', parts: [{ text: formatUserPrompt({ topic, context }) }] }],
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel },
+          abortSignal: signal,
+        },
+      });
 
-  const cleaner = createFenceCleaner();
+      const cleaner = createFenceCleaner();
 
-  for await (const chunk of stream) {
-    if (chunk.usageMetadata) usage = chunk.usageMetadata;
-    const raw = chunk.text;
-    if (!raw) continue;
-    const cleaned = cleaner.push(raw);
-    if (cleaned) {
-      if (firstChunkMs === null) firstChunkMs = Math.round(performance.now() - started);
-      yield { type: 'text', text: cleaned };
+      for await (const chunk of stream) {
+        if (chunk.usageMetadata) usage = chunk.usageMetadata;
+        const raw = chunk.text;
+        if (!raw) continue;
+        const cleaned = cleaner.push(raw);
+        if (cleaned) {
+          if (firstChunkMs === null) firstChunkMs = Math.round(performance.now() - started);
+          yieldedAny = true;
+          yield { type: 'text', text: cleaned };
+        }
+      }
+
+      const tail = cleaner.flush();
+      if (tail) {
+        if (firstChunkMs === null) firstChunkMs = Math.round(performance.now() - started);
+        yieldedAny = true;
+        yield { type: 'text', text: tail };
+      }
+
+      break;
+    } catch (err) {
+      if (signal?.aborted || yieldedAny || attempt >= maxRetries || !isTransientFlashError(err)) {
+        throw err;
+      }
+      await delayWithAbort(400, signal);
     }
-  }
-
-  const tail = cleaner.flush();
-  if (tail) {
-    if (firstChunkMs === null) firstChunkMs = Math.round(performance.now() - started);
-    yield { type: 'text', text: tail };
   }
 
   const totalMs = Math.round(performance.now() - started);

@@ -17,13 +17,13 @@ test('only direct local development sessions get the longer default', t => {
   for (const address of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) {
     assert.equal(limit(address), 900_000);
   }
-  assert.equal(limit('192.0.2.1'), 180_000);
-  assert.equal(limit('::1', { 'x-forwarded-for': '127.0.0.1' }), 180_000);
+  assert.equal(limit('192.0.2.1'), 600_000);
+  assert.equal(limit('::1', { 'x-forwarded-for': '127.0.0.1' }), 600_000);
   process.env.K_SERVICE = 'dive-inside';
-  assert.equal(limit('::1'), 180_000);
+  assert.equal(limit('::1'), 600_000);
   delete process.env.K_SERVICE;
   process.env.NODE_ENV = 'production';
-  assert.equal(limit('::1'), 180_000);
+  assert.equal(limit('::1'), 600_000);
   process.env.LIVE_SESSION_MAX_MS = '60000';
   assert.equal(limit('::1'), 60_000);
   process.env.NODE_ENV = 'development';
@@ -32,7 +32,7 @@ test('only direct local development sessions get the longer default', t => {
 
 test('timeout closes the session and reports the configured duration', async t => {
   const timer = t.mock.method(globalThis, 'setTimeout', () => undefined);
-  for (const [maxSessionMs, duration] of [[180_000, '3-minute'], [900_000, '15-minute'], [90_000, '90-second']]) {
+  for (const [maxSessionMs, duration] of [[600_000, '10-minute'], [900_000, '15-minute'], [90_000, '90-second']]) {
     const close = t.mock.fn();
     const events = [];
     await connectLiveTutor({

@@ -42,7 +42,7 @@ export function buildModelToolDeclarations() {
           name: 'build_model',
           behavior: 'NON_BLOCKING',
           description:
-            'Build a step-by-step interactive 3D model for a physical system or dive inside a clicked part. Call once when starting a new model or diving one scale deeper. Never call mid-narration.',
+            'Build a step-by-step interactive 3D model for a physical system or dive inside a clicked part. ONLY call when the learner explicitly asks for a new model or explicitly asks/presses to dive inside. NEVER call on a plain part click or mid-narration.',
           parameters: {
             type: 'OBJECT',
             properties: {
@@ -73,12 +73,17 @@ function sampleRateFromMime(mimeType) {
 export async function connectLiveTutor({
   ai,
   instructions,
+  sceneContext = '',
   voice = DEFAULT_VOICE,
   model = LIVE_MODEL,
-  maxSessionMs = 180_000,
+  maxSessionMs = 600_000,
   onEvent = () => {},
 }) {
-  const systemInstruction = instructions || (await loadTutorPrompt());
+  const baseInstruction = instructions || (await loadTutorPrompt());
+  const cleanScene = String(sceneContext || '').trim().slice(0, 600);
+  const systemInstruction = cleanScene
+    ? `${baseInstruction}\n\n# Current screen state (reconnected session)\n${cleanScene}\nWait for the learner's question or click. Do not rebuild the current model unless explicitly asked.`
+    : baseInstruction;
   let session = null;
   let closed = false;
 
@@ -253,6 +258,15 @@ export async function connectLiveTutor({
       session.sendClientContent({
         turns: [{ role: 'user', parts: [{ text: clean }] }],
         turnComplete: true,
+      });
+    },
+    sendSilentContext(text) {
+      if (!session || closed) return;
+      const clean = String(text || '').trim();
+      if (!clean) return;
+      session.sendClientContent({
+        turns: [{ role: 'user', parts: [{ text: `[Screen state update — do not reply yet] ${clean}` }] }],
+        turnComplete: false,
       });
     },
     sendToolResult(id, name, response, { scheduling = 'WHEN_IDLE' } = {}) {

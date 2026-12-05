@@ -1,7 +1,7 @@
 # JustBuildLah demo plan: Dive inside
 
 - **Date:** 2026-12-05. Revised during the event so each model is built step by step while the tutor explains each step, with the page (not Gemini Live) deciding when each step draws.
-- **Status:** Phases 1–3 done. Phase 4 in progress.
+- **Status:** Phases 1–4 done and deployed on Cloud Run (`https://dive-inside-1067203627165.asia-southeast1.run.app`). Ready for Phase 5–6 rehearsal, final docs, and 3-minute demo video.
 - **Event:** [JustBuildLah with Gemini 4](https://justbuildlah-gemini4-507050402994.asia-southeast1.run.app/#schedule). Build 10:45–12:00 and 13:00–15:30 SGT. Submissions close at 16:00 SGT.
 - **Submission:** a demo video up to 3 minutes, a public GitHub repository under an open-source licence, and a live Cloud Run project.
 
@@ -92,16 +92,18 @@ Why the jobs are split this way: in the prototype, Live handled short spoken ans
 
 Body, then cell, then DNA, then molecule, each built step by step.
 
-1. **"Show me how blood moves through my body."** (`circulation()`)
+Diving is general, not scripted for this path. The page sends only the clicked part and the current model (`What's inside the <part>?`), and the builder prompt's "Diving inside a clicked part" rules pick the real next scale for any part of any model: organ, vessel or tissue goes to a cell, a DNA-holding part to DNA, a base or substance to a molecule, anything else to a `figure()` close-up. The path below is the rehearsed one.
+
+1. **"How does blood run through my vessels?"** (`circulation()`)
    - This is the builder's general "things that travel come last" rule applied to circulation. Blood cells in `circulation()` run the whole loop on one path, so a colour of blood can only show once every vessel it travels through is showing, or cells float through empty space. Both bloods are named parts (`oxygen-poor blood`, `oxygen-rich blood`), so they can be hidden and shown like the vessels.
    - *Step 1, the pump.* Body and the four chambers with the septum. No vessels, no blood.
    - *Step 2, return trip.* Show the vena cava, body capillaries, pulmonary artery, lungs, lung capillaries and the oxygen-poor blood. Blue cells come back from the body, go through the right heart to the lungs, and fade out in the lungs.
    - *Step 3, high-pressure pump.* Show the pulmonary veins, aorta and the oxygen-rich blood. The full loop runs and blood turns from blue to red in the lungs.
-   - *Checkpoint.* "Click the chamber that pushes oxygen-rich blood out to your whole body." The learner clicks `left ventricle`, the tutor confirms, and the learner asks "What's inside?"
-2. **Inside the left ventricle** (`cell()`)
-   - *Step 1, cut-open shell.* Membrane and cytoplasm. The tutor says this is a simplified animal cell, not a real striated heart muscle cell.
+   - *Checkpoint.* "Click the tiny vessels where blood hands its oxygen to your body." The learner clicks `body capillaries`, the tutor confirms, and the learner asks "What's inside?"
+2. **Inside a body capillary** (`cell()`)
+   - *Step 1, cut-open shell.* Membrane and cytoplasm of one cell from the capillary wall. The tutor says a capillary wall is only one cell thick, so oxygen passes straight through it, and that this is drawn as a simplified animal cell.
    - *Step 2, control.* `nucleus` and `nucleolus`.
-   - *Step 3, power.* `mitochondria` (why heart cells pack so many) and the rest of the organelles.
+   - *Step 3, power.* `mitochondria` (the cell's energy makers) and the rest of the organelles.
    - The learner clicks `nucleus` and asks "What's inside?"
 3. **Inside the nucleus** (`dna()`)
    - *Step 1, a short piece.* An 8-base double helix, kept short so it doesn't clutter.
@@ -145,7 +147,7 @@ Checked in Phase 2: in the vendored `stage-pen.js` (`PACE.tightest = 0.2`), larg
 | Time | On screen |
 | :--- | :--- |
 | 0:00–0:15 | The hook. A static 3D model shows everything at once. Dive inside builds how a system works, one part at a time, while a voice tutor explains why each part is there. |
-| 0:15–1:35 | Main flow. Ask about blood flow, watch the 3 steps draw with the voice and pointer, answer the checkpoint by clicking `left ventricle`, dive into the cell (organelle by organelle), into DNA (`unzip`, `copy`), then click a base for its molecule. Rewind one step on the timeline to show it. |
+| 0:15–1:35 | Main flow. Ask about blood flow, watch the 3 steps draw with the voice and pointer, answer the checkpoint by clicking `body capillaries`, dive into a capillary wall cell (organelle by organelle), into DNA (`unzip`, `copy`), then click a base for its molecule. Rewind one step on the timeline to show it. |
 | 1:35–2:05 | Beyond biology. Ask how gears trade speed for torque: the small fast gear, the large gear meshing in, then the slow-motion close-up. |
 | 2:05–2:40 | How it works and how we checked it. Live is the voice and only starts builds, Flash writes the step program, the page syncs each step to speech, the worker runs model code with no network, and geometry is computed (the prototype's misaligned methane next to the VSEPR version). OpenStax fact checks. |
 | 2:40–3:00 | Close. Learning a physical system by watching it get built and asking about any part. |
@@ -175,11 +177,9 @@ Checked in Phase 2: in the vendored `stage-pen.js` (`PACE.tightest = 0.2`), larg
   - Wired `NON_BLOCKING` `build_model(topic, context)` tool streaming Flash chunks to the stage and returning step summaries (`WHEN_IDLE`), synced via `pace: 'speech'` (`lineDue` → Live text turn → first audio chunk `lineStarted` → `turnComplete` + audio idle `lineEnded`).
   - Verified live `gemini-4-live` connection (~746 ms), voice barge-in, guardrails, and automated relay tests.
 
-- [ ] **Phase 4 (13:45–14:25). Clicks, checkpoint and dive inside.**
-  - Send part clicks (`figurePart`) into the Live session for a short spoken answer with the pointer on that part. Add one click checkpoint per lesson after the last step.
-  - Wire Dive inside (the button, or saying "What's inside?" with the selected part) across circulation, cell, DNA and molecule.
-  - Keep typed input working end to end. Wire the TTS fallback only if Live is unstable at 14:00.
-  - **Acceptance check:** the full Dive inside flow (4 scales, step by step at each) and the gear pair work end to end on the deployed Cloud Run URL.
+- [x] **Phase 4 (13:45–14:25). Clicks, checkpoint and dive inside.** Done and deployed to Cloud Run (`dive-inside-00004-vgs`, `https://dive-inside-1067203627165.asia-southeast1.run.app`).
+  - Added clickable 4-scale depth trail (`Dive inside › Body › Cell › DNA › Adenine`), safe `partClick` server-side guard (blocks accidental `build_model` on plain clicks and mid-narration), explicit `dive` ("What's inside?") across all 4 scales, end-of-lesson "next to explore" suggestions, caption turn-reset fix, silent Live reconnect handoff, Flash 1-retry + verified `core/backups.mjs`, and 10-minute production Live session cap (`--timeout=660`, `--min-instances=1`).
+  - Verified **22/22** automated tests and live Cloud Run `GET /`, `WORKER_CSP`, and `POST /api/build`.
 
 - [ ] **Phase 5 (14:25–14:50). Fact checks, backups and rehearsal.**
   - Check the circulation route, organelle descriptions, base pairing, base SMILES and the gear ratio against OpenStax and other trusted sources. Log sources in `docs/SOURCES.md` or the README.

@@ -22,7 +22,7 @@ const RATES = {
 };
 
 export const DEFAULT_DAILY_USD_CAP = 15;
-export const DEFAULT_LIVE_SESSION_MAX_MS = 180_000; // 3 minutes
+export const DEFAULT_LIVE_SESSION_MAX_MS = 600_000; // 10 minutes
 const LOCAL_LIVE_SESSION_MAX_MS = 900_000; // 15 minutes
 export const DEFAULT_MAX_CONCURRENT_LIVE = 6;
 export const DEFAULT_RATE_WINDOW_MS = 10 * 60_000; // 10 minutes

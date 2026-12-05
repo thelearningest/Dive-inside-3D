@@ -29,7 +29,7 @@ Verified on 2026-12-05 for the **Dive inside** demo flow, second subject (gear p
 - **Heartbeat order:** Both atria contract together first, pushing blood into the ventricles; then both ventricles contract together to eject blood into the pulmonary artery and aorta.
 
 ### Honest simplification note (for the tutor)
-> `circulation()` shows a simplified schematic figure-eight layout so you can follow both loops at once: it leaves out the four individual valves and shows blue/red blood discs to distinguish oxygen-poor from oxygen-rich blood (real deoxygenated blood is dark crimson, not bright blue).
+> `circulation()` shows a flat, simplified map so you can follow both loops at once: it leaves out the heart's one-way doors (valves) and uses blue vs. red blood cells to show blood with less oxygen vs. fresh oxygen (real blood is dark red, not bright blue).
 
 ---
 
@@ -50,8 +50,13 @@ Verified on 2026-12-05 for the **Dive inside** demo flow, second subject (gear p
   - **Mitochondria:** Power aerobic respiration to generate ATP.
   - **Endoplasmic reticulum (rough/smooth) & Golgi apparatus:** Synthesize, fold, modify, and package proteins and lipids.
 
+### Capillary wall (rehearsed dive from `body capillaries`)
+- **Source:** OpenStax *Anatomy and Physiology 2e*, §20.1 *Structure and Function of Blood Vessels*: https://openstax.org/books/anatomy-and-physiology-2e/pages/20-1-structure-and-function-of-blood-vessels
+- A capillary wall is a single layer of endothelial cells on a basement membrane, so it is one cell thick. That thin wall is what lets oxygen, nutrients and carbon dioxide pass between the blood and the body's tissues.
+- Endothelial cells are ordinary nucleated cells, so diving from the cell into its `nucleus` and then DNA stays accurate. Red blood cells have no nucleus, so a dive into DNA must never start from a red blood cell.
+
 ### Ready-to-say disclaimer copy (for Dive inside step 2)
-> "Quick honesty check: this is a simplified animal cell so you can spot the nucleus and organelles clearly. A real heart muscle cell—a cardiomyocyte—is branched, striped with contractile fibers, packed with mitochondria, and locked to its neighbors by intercalated discs so they beat together."
+> "Quick honesty check: this is a simplified animal cell so its inner parts are easy to see. A real heart muscle cell is branched, packed with tiny power packs called mitochondria for energy, and locked tightly to its neighbors so the whole heart squeezes together."
 
 ---
 
@@ -140,8 +145,9 @@ Use these exact questions to test Phase 2 (Flash builder), Phase 3 (Live voice),
 
 | Level | Say / type | Action on 3D model | Expected model & tutor behavior |
 |---|---|---|---|
-| **1. Body** | *"Show me how blood moves through my body."* | Drag to rotate; wait for final click checkpoint | `circulation()` builds & animates. Tutor narrates loop step by step, notes flat-schematic simplification, asks a click checkpoint (e.g., *"Which chamber pumps oxygen-rich blood out to the body? Click it."*). |
-| **1 → 2** | Click **`left ventricle`**, then ask: *"What's it made of?"* | Click `left ventricle` | Tutor confirms `left ventricle` (1–2 sentences), calls `build_model` for a cell, builds `cell()`, and honestly states it is a simplified animal cell rather than a real striated cardiomyocyte. |
+| **1. Body** | *"How does blood run through my vessels?"* | Drag to rotate; wait for final click checkpoint | `circulation()` builds & animates. Tutor narrates loop step by step, notes flat-schematic simplification, asks a click checkpoint (e.g., *"Click the tiny vessels where blood hands its oxygen to your body."*). |
+| **1 → 2** | Click **`body capillaries`**, then ask: *"What's inside?"* | Click `body capillaries` | Tutor confirms (1–2 sentences), calls `build_model` for a cell from the capillary wall, builds `cell()`, says the wall is one cell thick so oxygen passes through, and that it is drawn as a simplified animal cell. |
+| **1 → 2 (generality check)** | Click a different part, such as **`aorta`** or **`left ventricle`**, then ask: *"What's inside?"* | Click that part | The builder picks the real next scale for that part (a cell from the artery wall, or a heart muscle cell), with no scripted answer. |
 | **2 → 3** | Click **`nucleus`**, then ask: *"What's inside?"* | Click `nucleus` | Tutor explains the nucleus holds DNA, calls `build_model` for DNA, builds short `dna()` and runs `d.unzip()`, explaining A–T (2 H-bonds) and G–C (3 H-bonds). |
 | **3 → 4** | Click a **base** (e.g. **Adenine**), then ask: *"What is that made of?"* | Click base | Tutor names the base & its partner, calls `build_model` for its molecule, and builds `molecule({ smiles: 'NC1=NC=NC2=C1N=CN2' })` (or T/G/C SMILES). |
 

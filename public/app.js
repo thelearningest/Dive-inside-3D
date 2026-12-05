@@ -62,7 +62,10 @@ const state = {
   isBuilding: false,
   streamDone: false,
   programSource: '',
+  currentTopic: '',
   steps: [],
+  depthStack: [], // [{ label, topic, context, programSource }]
+  pendingDive: false,
   currentStepIdx: -1,
   stepOffset: 0,
   activeLineK: null,
@@ -86,9 +89,11 @@ const live = {
   holding: null,
   modelBusy: false,
   transcriptBuf: '',
+  needsTranscriptReset: false,
   activeBuildId: null,
   narratingStep: null, // { k, text, stepIdx, startedSent, turnCompleted, fallbackTimer }
   queuedStep: null,    // { k, text }
+  pendingPartClick: null, // { part } tapped while the tutor was speaking; answered after that step
   interruptedTurn: false,
 };
 
@@ -133,24 +138,144 @@ function showNotice(message) {
   inlineError.hidden = false;
 }
 
-function setBreadcrumb(label) {
+function shortScaleLabel(topic, context = '') {
+  // A generic dive ("What's inside the X?") is labelled by the clicked part, so the
+  // breadcrumb never borrows a word from the parent model named in the context.
+  const diveMatch = String(topic || '').match(/^what's inside (?:the )?(.+?)\?$/i);
+  if (diveMatch) {
+    const part = diveMatch[1].trim();
+    const label = part.charAt(0).toUpperCase() + part.slice(1);
+    return label.length > 24 ? `${label.slice(0, 23)}…` : label;
+  }
+  const combined = `${String(topic || '')} ${String(context || '')}`.toLowerCase();
+  if (/\badenine\b/.test(combined)) return 'Adenine';
+  if (/\bthymine\b/.test(combined)) return 'Thymine';
+  if (/\bguanine\b/.test(combined)) return 'Guanine';
+  if (/\bcytosine\b/.test(combined)) return 'Cytosine';
+  if (/\bmethane\b|\bch4\b/.test(combined)) return 'Methane';
+  if (/\bdna\b|\bdouble helix\b|\bnucleus\b|\bnucleolus\b/.test(combined)) return 'DNA';
+  if (/\bcell\b|\borganelle\b|\bmitochondri/.test(combined)) return 'Cell';
+  if (/\bblood\b|\bcirculat|\bheart\b/.test(combined)) return 'Body';
+  if (/\bgear|\btorque\b/.test(combined)) return 'Gears';
+  const clean = String(topic || '').trim();
+  if (!clean) return 'Model';
+  return clean.length > 24 ? `${clean.slice(0, 23)}…` : clean;
+}
+
+function isBiologicalDiveTransition(prevLabel, nextLabel, context = '') {
+  if (/dive|inside|zoom|made of/i.test(String(context || ''))) return true;
+  const order = ['Body', 'Cell', 'DNA'];
+  const bases = new Set(['Adenine', 'Thymine', 'Guanine', 'Cytosine']);
+  const pIdx = order.indexOf(prevLabel);
+  const nIdx = bases.has(nextLabel) ? 3 : order.indexOf(nextLabel);
+  return pIdx >= 0 && nIdx > pIdx;
+}
+
+function buildSceneContextSummary() {
+  if (!state.hasMultiStepLesson || !state.currentTopic) return '';
+  const trail = state.depthStack.map(d => d.label).join(' -> ');
+  const parts = [`Current 3D model on screen: ${state.currentTopic}.`];
+  if (trail) parts.push(`Zoom trail: ${trail}.`);
+  if (state.selectedPart) parts.push(`Currently selected part: ${state.selectedPart}.`);
+  return parts.join(' ');
+}
+
+function renderBreadcrumbs() {
   if (!crumbTrail) return;
-  const clean = String(label || '').trim();
-  if (!clean) {
+  if (state.depthStack.length === 0) {
     if (crumbSep) crumbSep.hidden = true;
     crumbTrail.hidden = true;
     crumbTrail.innerHTML = '';
     return;
   }
-  const shortLabel = clean.length > 30 ? `${clean.slice(0, 29)}…` : clean;
   if (crumbSep) crumbSep.hidden = false;
   crumbTrail.hidden = false;
   crumbTrail.innerHTML = '';
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'crumb-btn is-current';
-  btn.textContent = shortLabel;
-  crumbTrail.appendChild(btn);
+
+  state.depthStack.forEach((entry, idx) => {
+    if (idx > 0) {
+      const sep = document.createElement('span');
+      sep.className = 'crumb-sep';
+      sep.setAttribute('aria-hidden', 'true');
+      sep.textContent = '›';
+      crumbTrail.appendChild(sep);
+    }
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = idx === state.depthStack.length - 1 ? 'crumb-btn is-current' : 'crumb-btn';
+    btn.textContent = entry.label;
+    if (idx < state.depthStack.length - 1) {
+      btn.title = `Return to ${entry.label}`;
+      btn.addEventListener('click', () => jumpToDepth(idx));
+    }
+    crumbTrail.appendChild(btn);
+  });
+}
+
+function jumpToDepth(idx) {
+  if (idx < 0 || idx >= state.depthStack.length - 1) return;
+  const target = state.depthStack[idx];
+  state.depthStack = state.depthStack.slice(0, idx + 1);
+  renderBreadcrumbs();
+
+  if (target.programSource) {
+    clearStepTimer();
+    clearLiveStepTimers();
+    stopWalkthrough();
+    clearSelection();
+    audioPlayer.flush();
+    showNotice('');
+
+    state.currentTopic = target.topic;
+    state.programSource = target.programSource;
+    state.steps = parseSteps(target.programSource);
+    state.streamDone = true;
+    state.isBuilding = false;
+    state.hasMultiStepLesson = true;
+    state.stageFeedPausedForRewind = true;
+    state.paused = true;
+    state.activeLineK = null;
+    state.pendingLineDue = null;
+    live.narratingStep = null;
+    live.queuedStep = null;
+    live.pendingPartClick = null;
+
+    const lastIdx = Math.max(0, state.steps.length - 1);
+    state.currentStepIdx = lastIdx;
+    state.rewoundAt = null;
+    state.knownParts = [];
+
+    const { w, h } = computeStageGeometry();
+    const silentCode = state.steps.map(s => stripSayStatements(s.code)).join('\n');
+    sendToStage({ type: 'clear' });
+    sendToStage({ type: 'beginStream', w, h, pace: 'estimate', reduceMotion: true });
+    sendToStage({ type: 'feed', code: silentCode, done: true });
+    sendToStage({ type: 'finishNow' });
+
+    const lastStep = state.steps[lastIdx];
+    state.captionText = (lastStep && (lastStep.say || lastStep.title)) || target.label;
+    renderCaption();
+    renderTimeline();
+
+    if (live.ready) {
+      const summary = buildSceneContextSummary();
+      if (summary) sendLive({ type: 'sceneContext', text: summary });
+    }
+    return;
+  }
+
+  buildTopic(target.topic, target.context);
+}
+
+function setBreadcrumb(label) {
+  const clean = String(label || '').trim();
+  if (!clean) {
+    state.depthStack = [];
+    renderBreadcrumbs();
+    return;
+  }
+  state.depthStack = [{ label: shortScaleLabel(clean), topic: clean, context: '', programSource: '' }];
+  renderBreadcrumbs();
 }
 
 function sendToStage(message) {
@@ -277,6 +402,7 @@ function closeLiveSession() {
   live.interruptedTurn = false;
   live.narratingStep = null;
   live.queuedStep = null;
+  live.pendingPartClick = null;
   live.connecting = null;
   mic.destroy();
   talkBtn.classList.remove('is-listening');
@@ -332,6 +458,10 @@ function ensureLiveConnected() {
         window.clearTimeout(connectTimeout);
         live.ready = true;
         live.connecting = null;
+        const summary = buildSceneContextSummary();
+        if (summary) {
+          sendLive({ type: 'sceneContext', text: summary });
+        }
         resolve(true);
         return;
       }
@@ -362,18 +492,38 @@ function ensureLiveConnected() {
   return live.connecting;
 }
 
-function startLessonStream({ topic, liveDriven }) {
+function startLessonStream({ topic, context = '', liveDriven, isDive = false }) {
   clearStepTimer();
   clearLiveStepTimers();
   stopWalkthrough();
   showNotice('');
 
-  setBreadcrumb(topic);
+  const nextLabel = shortScaleLabel(topic, context);
+  const prevTop = state.depthStack[state.depthStack.length - 1];
+  const shouldPush =
+    Boolean(prevTop) &&
+    (isDive || state.pendingDive || isBiologicalDiveTransition(prevTop.label, nextLabel, context));
+  state.pendingDive = false;
+
+  if (shouldPush) {
+    prevTop.programSource = state.programSource || prevTop.programSource;
+    if (prevTop.label === nextLabel) {
+      prevTop.topic = topic;
+      prevTop.context = context;
+      prevTop.programSource = '';
+    } else {
+      state.depthStack.push({ label: nextLabel, topic, context, programSource: '' });
+    }
+  } else {
+    state.depthStack = [{ label: nextLabel, topic, context, programSource: '' }];
+  }
+  renderBreadcrumbs();
   clearSelection();
   if (welcomeLayer) welcomeLayer.hidden = true;
   if (captionPillEl) captionPillEl.hidden = false;
   questionInput.placeholder = 'Ask out loud or type a follow-up question…';
 
+  state.currentTopic = String(topic || '').trim();
   state.knownParts = [];
   state.stepPartsBefore = new Set();
   state.programSource = '';
@@ -393,6 +543,7 @@ function startLessonStream({ topic, liveDriven }) {
 
   live.narratingStep = null;
   live.queuedStep = null;
+  live.pendingPartClick = null;
 
   if (!liveDriven || !live.transcriptBuf) {
     state.captionText = 'Building your 3D model step by step…';
@@ -417,6 +568,10 @@ function handleLiveServerMessage(msg) {
       if (mic.capturing) break;
       if (typeof msg.text === 'string' && msg.text) {
         if (captionPillEl) captionPillEl.hidden = false;
+        if (live.needsTranscriptReset) {
+          live.transcriptBuf = '';
+          live.needsTranscriptReset = false;
+        }
         live.transcriptBuf += msg.text;
         state.captionText = live.transcriptBuf.trim();
         renderCaption();
@@ -434,6 +589,7 @@ function handleLiveServerMessage(msg) {
 
     case 'interrupted':
       live.interruptedTurn = true;
+      live.needsTranscriptReset = true;
       interruptNarration();
       break;
 
@@ -446,9 +602,11 @@ function handleLiveServerMessage(msg) {
       }
       if (msg.isIdle !== false) {
         live.modelBusy = false;
+        live.needsTranscriptReset = true;
         if (live.narratingStep) {
           live.narratingStep.turnCompleted = true;
           maybeCompleteLiveStep();
+          flushPendingPartClick();
         } else {
           maybeDispatchQueuedStep();
         }
@@ -458,7 +616,11 @@ function handleLiveServerMessage(msg) {
     case 'buildStart':
       live.activeBuildId = msg.buildId;
       state.isBuilding = true;
-      startLessonStream({ topic: msg.topic || '3D Model', liveDriven: true });
+      startLessonStream({
+        topic: msg.topic || '3D Model',
+        context: msg.context || '',
+        liveDriven: true,
+      });
       break;
 
     case 'buildChunk':
@@ -475,6 +637,9 @@ function handleLiveServerMessage(msg) {
       if (msg.buildId !== live.activeBuildId) return;
       state.streamDone = true;
       state.isBuilding = false;
+      if (state.depthStack.length > 0) {
+        state.depthStack[state.depthStack.length - 1].programSource = state.programSource;
+      }
       renderTimeline();
       if (!state.stageFeedPausedForRewind) {
         sendToStage({ type: 'feed', code: state.programSource, done: true });
@@ -575,13 +740,37 @@ function dispatchStepToLive(k, text) {
   const isFinal =
     state.streamDone && state.steps.length > 0 && stepIdx === state.steps.length - 1;
   const prompt = isFinal
-    ? `Step ${stepNum} (final step). Explain this in plain, everyday words in 1 to 2 short sentences (always explaining any technical term simply), then end with one short click checkpoint question about a visible part: ${text}`
+    ? `Step ${stepNum} (final step). Explain this in plain, everyday words in 1 to 2 short sentences (always explaining any technical term simply), then end by suggesting one specific next thing the learner should click, dive inside, or explore next: ${text}`
     : `Step ${stepNum}. Explain this in plain, everyday words in 1 to 2 short sentences, and explain any technical term simply: ${text}`;
 
   sendLive({ type: 'text', text: prompt });
 }
 
+function liveIsSpeaking() {
+  return Boolean(live.narratingStep) || live.modelBusy || audioPlayer.isPlaying();
+}
+
+function sendPartClickToLive(part) {
+  live.transcriptBuf = '';
+  live.needsTranscriptReset = false;
+  live.modelBusy = true;
+  audioPlayer.beginTurn();
+  sendLive({ type: 'partClick', part, currentTopic: state.currentTopic });
+}
+
+// A tap never cuts the tutor off (only the learner's voice does). It waits until
+// the current step's speech has finished, then is answered before the next step.
+function flushPendingPartClick() {
+  if (!live.pendingPartClick || !live.ready || live.holding || live.interruptedTurn) return false;
+  if (liveIsSpeaking()) return false;
+  const { part } = live.pendingPartClick;
+  live.pendingPartClick = null;
+  sendPartClickToLive(part);
+  return true;
+}
+
 function maybeDispatchQueuedStep() {
+  if (flushPendingPartClick()) return;
   if (!live.queuedStep || state.paused || live.holding || live.interruptedTurn) return;
   if (live.modelBusy || audioPlayer.isPlaying() || live.narratingStep) return;
   const next = live.queuedStep;
@@ -606,7 +795,10 @@ function resetToWelcome() {
   state.isBuilding = false;
   state.streamDone = false;
   state.programSource = '';
+  state.currentTopic = '';
   state.steps = [];
+  state.depthStack = [];
+  state.pendingDive = false;
   state.currentStepIdx = -1;
   state.stepOffset = 0;
   state.activeLineK = null;
@@ -618,7 +810,9 @@ function resetToWelcome() {
   state.captionText = '';
   live.narratingStep = null;
   live.queuedStep = null;
+  live.pendingPartClick = null;
   live.transcriptBuf = '';
+  live.needsTranscriptReset = false;
 
   sendBtn.disabled = false;
   sendToStage({ type: 'clear' });
@@ -994,6 +1188,7 @@ function rewindToStep(targetIdx) {
   state.rewindStartedAt = performance.now();
   live.narratingStep = null;
   live.queuedStep = null;
+  live.pendingPartClick = null;
 
   state.knownParts = [];
   state.stepPartsBefore = new Set();
@@ -1038,6 +1233,7 @@ function resumeFromRewind() {
   state.activeLineK = null;
   live.narratingStep = null;
   live.queuedStep = null;
+  live.pendingPartClick = null;
 
   const remainingCode = state.steps
     .slice(nextIdx)
@@ -1117,7 +1313,7 @@ function nextStep() {
   }
 }
 
-async function buildTopic(topic, context = '') {
+async function buildTopic(topic, context = '', { isDive = false } = {}) {
   const cleanTopic = String(topic || '').trim();
   if (!cleanTopic) return;
 
@@ -1129,12 +1325,19 @@ async function buildTopic(topic, context = '') {
     clearLiveStepTimers();
     live.narratingStep = null;
     live.queuedStep = null;
+    live.pendingPartClick = null;
     live.transcriptBuf = '';
+    live.needsTranscriptReset = false;
     live.modelBusy = true;
+    state.pendingDive = Boolean(isDive);
     questionInput.value = '';
     showNotice('');
-    const prompt = context ? `${cleanTopic} (${context})` : cleanTopic;
-    sendLive({ type: 'text', text: prompt });
+    if (isDive) {
+      sendLive({ type: 'dive', topic: cleanTopic, context });
+    } else {
+      const prompt = context ? `${cleanTopic} (${context})` : cleanTopic;
+      sendLive({ type: 'text', text: prompt });
+    }
     return;
   }
 
@@ -1187,7 +1390,7 @@ async function buildTopic(topic, context = '') {
   }
 
   questionInput.value = '';
-  startLessonStream({ topic: cleanTopic, liveDriven: false });
+  startLessonStream({ topic: cleanTopic, context, liveDriven: false, isDive });
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -1218,6 +1421,9 @@ async function buildTopic(topic, context = '') {
     state.streamDone = true;
     state.isBuilding = false;
     sendBtn.disabled = false;
+    if (state.depthStack.length > 0) {
+      state.depthStack[state.depthStack.length - 1].programSource = state.programSource;
+    }
     renderTimeline();
 
     if (!state.stageFeedPausedForRewind) {
@@ -1267,6 +1473,7 @@ async function startTalking() {
     if (live.holding !== hold) return;
     if (!sendLive({ type: 'activityStart' })) throw new Error('Voice tutor disconnected.');
     hold.started = true;
+    live.pendingPartClick = null;
     interruptNarration();
     talkLabel.textContent = 'Listening…';
     mic.start();
@@ -1325,6 +1532,7 @@ window.DiveInsideUI = {
       streamDone: state.streamDone,
       liveReady: live.ready,
       liveDriven: state.liveDriven,
+      depthTrail: state.depthStack.map(d => d.label),
       knownParts: [...state.knownParts],
       activePart: state.activePart,
       lastFirstStepMs: state.lastFirstStepMs,
@@ -1352,22 +1560,19 @@ window.addEventListener('message', event => {
     if (msg.type === 'figurePart' && msg.text) {
       stopWalkthrough();
       showNotice('');
+      const waitForStep = live.ready && liveIsSpeaking();
       pointAtPart(msg.text, {
         select: true,
-        hint: live.ready
-          ? 'Clicked on 3D model · asking tutor…'
-          : 'Clicked on 3D model · hold Space to ask or dive inside',
+        hint: !live.ready
+          ? "Clicked · press What's inside? or hold Space to ask"
+          : waitForStep
+            ? 'Selected · the tutor will answer after this step'
+            : "Clicked · press What's inside? to zoom in",
       });
       if (live.ready) {
         audioPlayer.unlock();
-        audioPlayer.flush();
-        live.transcriptBuf = '';
-        live.modelBusy = true;
-        audioPlayer.beginTurn();
-        sendLive({
-          type: 'text',
-          text: `learner clicked: ${msg.text} (explain what it is and what it does in plain everyday words)`,
-        });
+        live.pendingPartClick = { part: msg.text };
+        flushPendingPartClick();
       }
       return;
     }
@@ -1433,13 +1638,21 @@ walkthroughBtn.addEventListener('click', () => {
 
 partChipClose.addEventListener('click', clearSelection);
 
+// Works for any part of any model: the page only names the clicked part and
+// the model it belongs to. The builder prompt decides what is one scale down.
+function resolveDiveTarget(partName) {
+  const parent = state.currentTopic ? ` of the current 3D model (${state.currentTopic})` : ' of the current 3D model';
+  return {
+    topic: `What's inside the ${partName}?`,
+    context: `Learner clicked "What's inside?" on the ${partName}${parent}. Build what is physically inside the ${partName}, one scale down.`,
+  };
+}
+
 diveBtn.addEventListener('click', () => {
   const part = state.selectedPart || state.activePart;
   if (!part) return;
-  buildTopic(
-    `What's inside the ${part}?`,
-    `Learner clicked "${part}" on the current 3D model and wants to dive inside one scale down.`,
-  );
+  const { topic, context } = resolveDiveTarget(part);
+  buildTopic(topic, context, { isDive: true });
 });
 
 talkBtn.addEventListener('pointerdown', event => {

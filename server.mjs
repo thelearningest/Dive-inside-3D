@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { buildStepProgram, createGenAIClient, parseSteps } from './core/flash-builder.mjs';
+import { matchBackupProgram } from './core/backups.mjs';
 import { connectLiveTutor, createLiveGenAIClient } from './core/gemini-live.mjs';
 import { clientIpFromRequest, createGuardrails } from './core/guardrails.mjs';
 
@@ -114,15 +115,35 @@ function classifyGeminiError(err) {
   const status = Number(err?.status || err?.statusCode || 0);
   const message = String(err?.message || '');
   if (status === 429 || /429|resource_exhausted|quota/i.test(message)) {
-    return { status: 503, message: 'Gemini is busy right now. Please try again in a moment.' };
+    return {
+      status: 503,
+      upstream: '429',
+      canUseBackup: true,
+      message: 'Gemini is busy right now. Please try again in a moment.',
+    };
   }
   if (status === 503 || status === 500 || /503|unavailable|overloaded/i.test(message)) {
-    return { status: 503, message: 'Gemini is temporarily unavailable. Please try again.' };
+    return {
+      status: 503,
+      upstream: status === 500 ? '500' : '503',
+      canUseBackup: true,
+      message: 'Gemini is temporarily unavailable. Please try again.',
+    };
   }
   if (status === 401 || status === 403 || /api key|permission|unauthenticated/i.test(message)) {
-    return { status: 503, message: 'Server Gemini API credentials were rejected.' };
+    return {
+      status: 503,
+      upstream: String(status || 403),
+      canUseBackup: false,
+      message: 'Server Gemini API credentials were rejected.',
+    };
   }
-  return { status: 502, message: 'Could not generate a 3D model right now. Please try again.' };
+  return {
+    status: 502,
+    upstream: String(status || 'unknown'),
+    canUseBackup: false,
+    message: 'Could not generate a 3D model right now. Please try again.',
+  };
 }
 
 export function resolvePublicFile(rawPathname) {
@@ -180,6 +201,7 @@ export function createServer({
   buildProgram = null,
   connectLive = null,
   guardrails = createGuardrails(),
+  enableBackups = !buildProgram,
 } = {}) {
   let cachedClient = null;
   let cachedKey = null;
@@ -346,7 +368,22 @@ export function createServer({
         }
         const mapped = classifyGeminiError(err);
         const totalMs = Math.round(performance.now() - started);
-        log(`POST api/build ${mapped.status} total=${totalMs}ms`);
+        if (!headersSent && enableBackups && mapped.canUseBackup) {
+          const backup = matchBackupProgram(topic, context);
+          if (backup) {
+            res.writeHead(200, {
+              ...BASE_HEADERS,
+              'Content-Type': 'text/plain; charset=utf-8',
+              'Content-Security-Policy': PAGE_CSP,
+              'Permissions-Policy': ISOLATED_PERMISSIONS,
+              'X-Accel-Buffering': 'no',
+            });
+            res.end(backup.code);
+            log(`POST api/build 200-backup key=${backup.key} upstream=${mapped.upstream} total=${totalMs}ms`);
+            return;
+          }
+        }
+        log(`POST api/build ${mapped.status} upstream=${mapped.upstream} total=${totalMs}ms`);
         if (!headersSent) {
           return finishJson(mapped.status, { error: mapped.message }, 'api/build');
         }
@@ -440,6 +477,8 @@ export function createServer({
     let buildSeq = 0;
     const activeBuilds = new Map(); // callId -> AbortController
     let closed = false;
+    let allowBuildModel = true;
+    let blockReason = '';
 
     const sendWs = payload => {
       if (ws.readyState === 1) {
@@ -465,17 +504,36 @@ export function createServer({
     ws.on('error', cleanup);
 
     async function runToolBuild(callId, args) {
+      if (!allowBuildModel) {
+        log(`WS build_model blocked (${blockReason || 'not-allowed'})`);
+        liveSession?.sendToolResult(
+          callId,
+          'build_model',
+          {
+            ok: false,
+            blocked: true,
+            doNotRetry: true,
+            error:
+              blockReason === 'click'
+                ? 'Do not call build_model on a plain part click. Only explain the clicked part or answer the checkpoint in 1 to 2 sentences unless the learner clicks "What\'s inside?" or explicitly asks to zoom in.'
+                : 'Do not call build_model while narrating steps. Explain the current step in 1 to 2 sentences.',
+          },
+          { scheduling: 'WHEN_IDLE' },
+        );
+        return;
+      }
+
       const topic = typeof args?.topic === 'string' ? args.topic.trim().slice(0, MAX_FIELD_CHARS) : '';
       const context = typeof args?.context === 'string' ? args.context.trim().slice(0, MAX_FIELD_CHARS) : '';
       if (!topic) {
-        liveSession?.sendToolResult(callId, 'build_model', { ok: false, error: 'Missing topic.' });
+        liveSession?.sendToolResult(callId, 'build_model', { ok: false, doNotRetry: true, error: 'Missing topic.' });
         return;
       }
 
       const check = guardrails.checkBuild(ip);
       if (!check.ok) {
         sendWs({ type: 'buildError', message: check.message });
-        liveSession?.sendToolResult(callId, 'build_model', { ok: false, error: check.message });
+        liveSession?.sendToolResult(callId, 'build_model', { ok: false, doNotRetry: true, error: check.message });
         return;
       }
 
@@ -483,7 +541,7 @@ export function createServer({
       if (!buildProgram && !flashAi) {
         const message = 'GEMINI_API_KEY is not configured on the server.';
         sendWs({ type: 'buildError', message });
-        liveSession?.sendToolResult(callId, 'build_model', { ok: false, error: message });
+        liveSession?.sendToolResult(callId, 'build_model', { ok: false, doNotRetry: true, error: message });
         return;
       }
 
@@ -499,6 +557,25 @@ export function createServer({
       let fullCode = '';
       let usageInfo = null;
       let chunks = 0;
+
+      const finishWithCode = (code, sourceLabel) => {
+        const steps = parseSteps(code);
+        const summaries = steps.map(s => ({ number: s.number, title: s.title, say: s.say }));
+        sendWs({ type: 'buildDone', buildId, steps: summaries });
+        log(sourceLabel);
+        liveSession?.sendToolResult(
+          callId,
+          'build_model',
+          {
+            ok: true,
+            stepCount: summaries.length,
+            steps: summaries.map(s => ({ step: s.number, title: s.title, line: s.say })),
+            instruction:
+              'The page will now guide each step one at a time. Wait for each step turn, explain everything in plain everyday language without unexplained jargon, and do not call build_model while narrating.',
+          },
+          { scheduling: 'WHEN_IDLE' },
+        );
+      };
 
       try {
         const generator = buildProgram
@@ -519,35 +596,34 @@ export function createServer({
         if (controller.signal.aborted || closed) return;
 
         if (usageInfo) guardrails.recordFlashUsage(usageInfo);
-        const steps = parseSteps(fullCode);
-        const summaries = steps.map(s => ({ number: s.number, title: s.title, say: s.say }));
-
-        sendWs({ type: 'buildDone', buildId, steps: summaries });
-        log(
+        finishWithCode(
+          fullCode,
           `WS build_model 200 first=${usageInfo?.firstChunkMs ?? '-'}ms total=${usageInfo?.totalMs ?? '-'}ms chunks=${chunks} in=${usageInfo?.input ?? '-'} out=${usageInfo?.output ?? '-'}`,
-        );
-
-        liveSession?.sendToolResult(
-          callId,
-          'build_model',
-          {
-            ok: true,
-            stepCount: summaries.length,
-            steps: summaries.map(s => ({ step: s.number, title: s.title, line: s.say })),
-            instruction:
-              'The page will now guide each step one at a time. Wait for each step turn, explain everything in plain everyday language without unexplained jargon, and do not call build_model while narrating.',
-          },
-          { scheduling: 'WHEN_IDLE' },
         );
       } catch (err) {
         if (controller.signal.aborted || closed) return;
         const mapped = classifyGeminiError(err);
-        log(`WS build_model ${mapped.status}`);
+        if (!fullCode && enableBackups && mapped.canUseBackup) {
+          const backup = matchBackupProgram(topic, context);
+          if (backup) {
+            sendWs({ type: 'buildChunk', buildId, text: backup.code });
+            finishWithCode(
+              backup.code,
+              `WS build_model 200-backup key=${backup.key} upstream=${mapped.upstream}`,
+            );
+            return;
+          }
+        }
+        log(`WS build_model ${mapped.status} upstream=${mapped.upstream}`);
         sendWs({ type: 'buildError', buildId, message: mapped.message });
         liveSession?.sendToolResult(
           callId,
           'build_model',
-          { ok: false, error: mapped.message },
+          {
+            ok: false,
+            doNotRetry: true,
+            error: `${mapped.message} Do not automatically retry build_model; let the learner ask again.`,
+          },
           { scheduling: 'WHEN_IDLE' },
         );
       } finally {
@@ -652,6 +728,8 @@ export function createServer({
       if (!msg || typeof msg !== 'object') return;
       switch (msg.type) {
         case 'activityStart':
+          allowBuildModel = true;
+          blockReason = '';
           liveSession.startActivity();
           break;
         case 'audio':
@@ -660,11 +738,61 @@ export function createServer({
           }
           break;
         case 'activityEnd':
+          allowBuildModel = true;
+          blockReason = '';
           liveSession.endActivity();
           break;
+        case 'sceneContext':
+          if (typeof msg.text === 'string' && msg.text.trim() && liveSession.sendSilentContext) {
+            liveSession.sendSilentContext(msg.text.trim().slice(0, 600));
+          }
+          break;
+        case 'partClick': {
+          const part = typeof msg.part === 'string' ? msg.part.trim().slice(0, 120) : '';
+          if (!part) break;
+          allowBuildModel = false;
+          blockReason = 'click';
+          const modelNote = typeof msg.currentTopic === 'string' && msg.currentTopic.trim()
+            ? ` on the current model (${msg.currentTopic.trim().slice(0, 100)})`
+            : '';
+          liveSession.sendTextTurn(
+            `learner clicked: ${part}${modelNote}. Explain what it is and what it does in 1 to 2 plain everyday sentences (or confirm/nudge if this answers your checkpoint). Do NOT call build_model.`,
+          );
+          break;
+        }
+        case 'stepTurn':
+          if (typeof msg.text === 'string' && msg.text.trim()) {
+            allowBuildModel = false;
+            blockReason = 'narration';
+            liveSession.sendTextTurn(msg.text.trim().slice(0, 1200));
+          }
+          break;
+        case 'dive': {
+          const topic = typeof msg.topic === 'string' ? msg.topic.trim().slice(0, MAX_FIELD_CHARS) : '';
+          const context = typeof msg.context === 'string' ? msg.context.trim().slice(0, MAX_FIELD_CHARS) : '';
+          if (!topic) break;
+          allowBuildModel = true;
+          blockReason = '';
+          const prompt = context
+            ? `The learner explicitly clicked "What's inside?" to dive deeper: ${topic} (${context}). Call build_model now.`
+            : `The learner explicitly clicked "What's inside?" to dive deeper: ${topic}. Call build_model now.`;
+          liveSession.sendTextTurn(prompt);
+          break;
+        }
         case 'text':
           if (typeof msg.text === 'string' && msg.text.trim()) {
-            liveSession.sendTextTurn(msg.text.trim().slice(0, 1200));
+            const clean = msg.text.trim().slice(0, 1200);
+            if (/^learner clicked:/i.test(clean)) {
+              allowBuildModel = false;
+              blockReason = 'click';
+            } else if (/^Step \d+/i.test(clean)) {
+              allowBuildModel = false;
+              blockReason = 'narration';
+            } else {
+              allowBuildModel = true;
+              blockReason = '';
+            }
+            liveSession.sendTextTurn(clean);
           }
           break;
       }

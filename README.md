@@ -14,7 +14,7 @@ GEMINI_API_KEY=your_key_here npm start
 
 Open http://127.0.0.1:8080 (or set `PORT` to use another port).
 
-Voice sessions last up to 15 minutes on a direct localhost connection during development. Production and remote connections default to 3 minutes. Set `LIVE_SESSION_MAX_MS` to override both limits in milliseconds. The daily spending cap still applies.
+Voice sessions last up to 15 minutes on a direct localhost connection during development. Production and remote connections default to 10 minutes. Set `LIVE_SESSION_MAX_MS` to override both limits in milliseconds. The daily spending cap still applies.
 
 - Drag to rotate the 3D model, scroll to zoom.
 - Click any part to select it, or hover/click highlighted part names in the caption (or press **Follow**) to point directly to that part on the 3D stage.
@@ -31,6 +31,8 @@ gcloud run deploy dive-inside \
   --source . \
   --region asia-southeast1 \
   --allow-unauthenticated \
+  --timeout=660 \
+  --min-instances=1 \
   --set-secrets GEMINI_API_KEY=gemini-api-key:latest
 ```
 
