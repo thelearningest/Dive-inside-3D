@@ -1,7 +1,7 @@
 # JustBuildLah demo plan: Dive inside
 
 - **Date:** 2026-12-05. Revised during the event so each model is built step by step while the tutor explains each step, with the page (not Gemini Live) deciding when each step draws.
-- **Status:** Phase 1 (`0f37881`) and Phase 2 done. Phase 3 in progress.
+- **Status:** Phases 1–3 done. Phase 4 in progress.
 - **Event:** [JustBuildLah with Gemini 4](https://justbuildlah-gemini4-507050402994.asia-southeast1.run.app/#schedule). Build 10:45–12:00 and 13:00–15:30 SGT. Submissions close at 16:00 SGT.
 - **Submission:** a demo video up to 3 minutes, a public GitHub repository under an open-source licence, and a live Cloud Run project.
 
@@ -170,12 +170,10 @@ Checked in Phase 2: in the vendored `stage-pen.js` (`PACE.tightest = 0.2`), larg
   - Updated `public/index.html`, `public/app.css`, and `public/app.js`: clean Direction A welcome state with 4 starter chips, streamed timeline chips, Pause/Play, Next, Rewind (`reduceMotion: true` + `continueStream`), curved pointer tracking, and draft preservation on error.
   - Verified live `gemini-3.8-flash` builds, unit/server tests, and browser visual checks.
 
-- [ ] **Phase 3 (13:00–13:45). Gemini Live tutor, synced by the page.**
-  - Add a server-side WebSocket relay in `server.mjs` and `core/gemini-live.mjs` (`gemini-4-live`, `v1beta`), and browser mic capture and playback (`public/live-audio.js`). `GEMINI_API_KEY` stays on the server.
-  - One Live tool: `build_model(topic, context)`, `NON_BLOCKING`. It runs the Flash builder, starts feeding the stage and returns each step's title and line.
-  - Switch the stage to `pace: 'speech'`. On each `lineDue`, send Live a text turn for that step. Map Live's first audio chunk to `lineStarted` and `turnComplete` to `lineEnded`.
-  - Add server-side guardrails: a daily dollar cap from token usage, a 3-minute Live session limit, a concurrency cap and a per-IP rate limit. Never log learner words or audio.
-  - **Acceptance check:** a spoken question starts step 1 drawing in about 3–4 s, Live narrates each step while it draws with no tool calls mid-narration, and holding to talk interrupts cleanly.
+- [x] **Phase 3 (13:00–13:45). Gemini Live tutor, synced by the page.** Done.
+  - Added `ws`, server-side WebSocket relay `/api/live` in `server.mjs`, `core/gemini-live.mjs` (`gemini-4-live`, `v1beta`, `prompts/tutor-live.md`), `core/guardrails.mjs`, and browser audio (`public/live-audio.js`, `public/pcm-worklet.js`).
+  - Wired `NON_BLOCKING` `build_model(topic, context)` tool streaming Flash chunks to the stage and returning step summaries (`WHEN_IDLE`), synced via `pace: 'speech'` (`lineDue` → Live text turn → first audio chunk `lineStarted` → `turnComplete` + audio idle `lineEnded`).
+  - Verified live `gemini-4-live` connection (~746 ms), voice barge-in, guardrails, and automated relay tests.
 
 - [ ] **Phase 4 (13:45–14:25). Clicks, checkpoint and dive inside.**
   - Send part clicks (`figurePart`) into the Live session for a short spoken answer with the pointer on that part. Add one click checkpoint per lesson after the last step.
